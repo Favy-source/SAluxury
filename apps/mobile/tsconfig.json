@@ -1,0 +1,11 @@
+{
+  "extends": "@saluxury/config/tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "lib": ["DOM", "ES2022"],
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": ["app/**/*", "src/**/*", "app.config.ts", "nativewind-env.d.ts"]
+}

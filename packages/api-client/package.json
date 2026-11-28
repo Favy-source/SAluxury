@@ -1,0 +1,19 @@
+{
+  "name": "@saluxury/api-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@saluxury/types": "workspace:*",
+    "@tanstack/react-query": "^5.72.0"
+  },
+  "devDependencies": {
+    "@saluxury/config": "workspace:*",
+    "typescript": "^5.8.2"
+  }
+}

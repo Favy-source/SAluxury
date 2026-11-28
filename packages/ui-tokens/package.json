@@ -1,0 +1,22 @@
+{
+  "name": "@saluxury/ui-tokens",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tailwind-preset": "./tailwind-preset.cjs"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@saluxury/brand-config": "workspace:*"
+  },
+  "devDependencies": {
+    "@saluxury/config": "workspace:*",
+    "typescript": "^5.8.2"
+  }
+}

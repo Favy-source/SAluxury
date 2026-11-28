@@ -1,0 +1,4 @@
+{
+  "extends": "@saluxury/config/tsconfig.base.json",
+  "include": ["src/**/*"]
+}
