@@ -1,20 +1,27 @@
 import type {
+  AdminOrderSummary,
   AdminOverview,
   AuthResponse,
   AuthStatus,
   AuthUser,
   BootstrapOwnerInput,
   Category,
+  Collection,
   HealthResponse,
   LoginInput,
+  OrderStatus,
   Product,
+  ProductListResponse,
+  PromoCode,
   ShippingZone,
   StoreConfig,
   StorefrontSection,
   UpdateStoreConfigInput,
   UploadMediaResponse,
   UpsertCategoryInput,
+  UpsertCollectionInput,
   UpsertProductInput,
+  UpsertPromoCodeInput,
   UpsertShippingZoneInput,
   UpsertStorefrontSectionInput,
 } from "@saluxury/types";
@@ -22,6 +29,20 @@ import type {
 export interface ApiClientConfig {
   baseUrl: string;
   getToken?: () => string | null | Promise<string | null>;
+}
+
+export interface CatalogFilterParams {
+  category?: string;
+  color?: string;
+  size?: string;
+  fabric?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  search?: string;
+  featured?: boolean;
+  sort?: "featured" | "newest" | "price_asc" | "price_desc";
+  limit?: number;
+  offset?: number;
 }
 
 export class ApiError extends Error {
@@ -59,7 +80,12 @@ export function createApiClient(config: ApiClientConfig) {
       let msg = `API request failed (${res.status})`;
       try {
         body = await res.json();
-        if (body && typeof body === "object" && "message" in body && typeof body.message === "string") {
+        if (
+          body &&
+          typeof body === "object" &&
+          "message" in body &&
+          typeof body.message === "string"
+        ) {
           msg = body.message;
         }
       } catch {
@@ -77,18 +103,27 @@ export function createApiClient(config: ApiClientConfig) {
 
   return {
     baseUrl,
-    // Public
+    // Public Storefront
     getHealth: () => request<HealthResponse>("/health"),
     getStorefrontConfig: () => request<StoreConfig>("/api/v1/storefront/config"),
     getCategories: () => request<{ items: Category[] }>("/api/v1/catalog/categories"),
+    getCollections: () => request<{ items: Collection[] }>("/api/v1/catalog/collections"),
     getShippingZones: () => request<{ items: ShippingZone[] }>("/api/v1/storefront/shipping-zones"),
-    getProducts: (params?: { category?: string; search?: string; featured?: boolean }) => {
+    getProducts: (params?: CatalogFilterParams) => {
       const qs = new URLSearchParams();
       if (params?.category) qs.set("category", params.category);
+      if (params?.color) qs.set("color", params.color);
+      if (params?.size) qs.set("size", params.size);
+      if (params?.fabric) qs.set("fabric", params.fabric);
+      if (params?.minPrice !== undefined) qs.set("minPrice", String(params.minPrice));
+      if (params?.maxPrice !== undefined) qs.set("maxPrice", String(params.maxPrice));
       if (params?.search) qs.set("search", params.search);
       if (params?.featured !== undefined) qs.set("featured", String(params.featured));
+      if (params?.sort) qs.set("sort", params.sort);
+      if (params?.limit !== undefined) qs.set("limit", String(params.limit));
+      if (params?.offset !== undefined) qs.set("offset", String(params.offset));
       const query = qs.toString() ? `?${qs.toString()}` : "";
-      return request<{ items: Product[]; total: number }>(`/api/v1/catalog/products${query}`);
+      return request<ProductListResponse>(`/api/v1/catalog/products${query}`);
     },
     getProductBySlug: (slug: string) => request<Product>(`/api/v1/catalog/products/${slug}`),
 
@@ -108,16 +143,16 @@ export function createApiClient(config: ApiClientConfig) {
 
     // Admin Studio
     getAdminOverview: () => request<AdminOverview>("/api/v1/admin/overview"),
-    uploadMedia: (file: File) => {
+    uploadMedia: (file: File | { uri: string; name: string; type: string }) => {
       const formData = new FormData();
-      formData.append("file", file);
+      formData.append("file", file as unknown as Blob);
       return request<UploadMediaResponse>("/api/v1/admin/media/upload", {
         method: "POST",
         body: formData,
       });
     },
 
-    // Admin Categories
+    // Admin Categories & Collections
     getAdminCategories: () => request<{ items: Category[] }>("/api/v1/admin/categories"),
     createCategory: (input: UpsertCategoryInput) =>
       request<Category>("/api/v1/admin/categories", {
@@ -131,6 +166,15 @@ export function createApiClient(config: ApiClientConfig) {
       }),
     deleteCategory: (id: string) =>
       request<void>(`/api/v1/admin/categories/${id}`, { method: "DELETE" }),
+
+    getAdminCollections: () => request<{ items: Collection[] }>("/api/v1/admin/collections"),
+    createCollection: (input: UpsertCollectionInput) =>
+      request<Collection>("/api/v1/admin/collections", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    deleteCollection: (id: string) =>
+      request<void>(`/api/v1/admin/collections/${id}`, { method: "DELETE" }),
 
     // Admin Products
     getAdminProducts: (status?: string) => {
@@ -150,6 +194,35 @@ export function createApiClient(config: ApiClientConfig) {
       }),
     deleteProduct: (id: string) =>
       request<void>(`/api/v1/admin/products/${id}`, { method: "DELETE" }),
+
+    // Admin Orders & Customers
+    getAdminOrders: () => request<{ items: AdminOrderSummary[] }>("/api/v1/admin/orders"),
+    updateOrderStatus: (id: string, status: OrderStatus, trackingNote?: string) =>
+      request<AdminOrderSummary>(`/api/v1/admin/orders/${id}/status`, {
+        method: "PUT",
+        body: JSON.stringify({ status, trackingNote }),
+      }),
+    getAdminCustomers: () =>
+      request<{
+        items: Array<{
+          id: string;
+          fullName: string;
+          email: string;
+          phone: string | null;
+          orderCount: number;
+          createdAt: string;
+        }>;
+      }>("/api/v1/admin/customers"),
+
+    // Admin Promo Codes
+    getAdminPromoCodes: () => request<{ items: PromoCode[] }>("/api/v1/admin/promo-codes"),
+    createPromoCode: (input: UpsertPromoCodeInput) =>
+      request<PromoCode>("/api/v1/admin/promo-codes", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    deletePromoCode: (id: string) =>
+      request<void>(`/api/v1/admin/promo-codes/${id}`, { method: "DELETE" }),
 
     // Admin Storefront CMS
     getAdminStoreConfig: () => request<StoreConfig>("/api/v1/admin/store-config"),

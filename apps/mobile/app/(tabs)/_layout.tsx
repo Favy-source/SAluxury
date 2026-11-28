@@ -1,8 +1,11 @@
 import { Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import { colors } from "@saluxury/ui-tokens";
+import { useMobileStore } from "@/lib/store";
 
 export default function TabsLayout() {
+  const { bagCount } = useMobileStore();
+
   return (
     <Tabs
       screenOptions={{
@@ -13,7 +16,7 @@ export default function TabsLayout() {
           backgroundColor: colors.canvas,
           borderTopColor: colors.border,
           borderTopWidth: 1,
-          height: 62,
+          height: 64,
           paddingBottom: 8,
           paddingTop: 6,
         },
@@ -43,15 +46,6 @@ export default function TabsLayout() {
         }}
       />
       <Tabs.Screen
-        name="search"
-        options={{
-          title: "Search",
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="search-outline" size={size - 2} color={color} />
-          ),
-        }}
-      />
-      <Tabs.Screen
         name="saved"
         options={{
           title: "Saved",
@@ -64,8 +58,23 @@ export default function TabsLayout() {
         name="bag"
         options={{
           title: "Bag",
+          tabBarBadge: bagCount > 0 ? bagCount : undefined,
+          tabBarBadgeStyle: {
+            backgroundColor: colors.ink,
+            color: colors.onInk,
+            fontSize: 10,
+          },
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="bag-outline" size={size - 2} color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="account"
+        options={{
+          title: "Account",
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="person-outline" size={size - 2} color={color} />
           ),
         }}
       />

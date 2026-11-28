@@ -7,24 +7,32 @@ import {
   LayoutDashboard,
   Shirt,
   FolderTree,
+  ShoppingBag,
+  Users,
   Image as ImageIcon,
   Truck,
+  Percent,
+  Settings,
   ExternalLink,
   Menu,
   X,
   LogOut,
 } from "lucide-react";
 import { brandConfig } from "@saluxury/brand-config";
-import { useApiHealth } from "@saluxury/api-client";
+import { useAdminOverview } from "@saluxury/api-client";
 import { apiClient } from "@/lib/api";
 import { useAdminAuth } from "@/lib/auth";
 
 const NAV_ITEMS = [
   { label: "Overview", href: "/", icon: LayoutDashboard },
   { label: "Products", href: "/products", icon: Shirt },
-  { label: "Categories", href: "/categories", icon: FolderTree },
+  { label: "Categories & collections", href: "/categories", icon: FolderTree },
+  { label: "Orders", href: "/orders", icon: ShoppingBag, showOrderBadge: true },
+  { label: "Customers", href: "/customers", icon: Users },
   { label: "Storefront CMS", href: "/cms", icon: ImageIcon },
-  { label: "Delivery Zones", href: "/shipping", icon: Truck },
+  { label: "Delivery zones", href: "/shipping", icon: Truck },
+  { label: "Promo codes", href: "/promos", icon: Percent },
+  { label: "Settings", href: "/settings", icon: Settings },
 ];
 
 function AuthGate() {
@@ -58,18 +66,17 @@ function AuthGate() {
     <div className="min-h-screen bg-brand-surface flex items-center justify-center p-4 sm:p-6">
       <div className="w-full max-w-md bg-brand-canvas border border-brand-border p-6 sm:p-10 space-y-6">
         <div className="space-y-1.5 text-center">
-          <p className="font-display text-3xl tracking-[0.2em] uppercase">{brandConfig.name}</p>
+          <p className="font-display text-3xl tracking-[0.22em] uppercase">{brandConfig.name}</p>
           <p className="text-[11px] tracking-editorial uppercase text-brand-muted">
-            {isBootstrapMode ? "Create Store Owner Account" : "Merchant Admin Studio"}
+            {isBootstrapMode ? "Create Store Owner Account" : "Admin Studio"}
           </p>
         </div>
 
         {authStatus && !authStatus.databaseConfigured && (
           <div className="border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950 space-y-1.5 leading-relaxed">
-            <p className="font-medium uppercase tracking-caps">Cloud Database Not Connected Yet</p>
+            <p className="font-medium uppercase tracking-caps">Cloud Database Not Connected</p>
             <p>
-              Paste your free Neon or Supabase <code>DATABASE_URL</code> into <code>.env</code>, run{" "}
-              <code>pnpm db:push</code>, and restart the API to unlock login & product uploads.
+              Verify <code>DATABASE_URL</code> in <code>.env</code> and start the API server.
             </p>
           </div>
         )}
@@ -91,7 +98,7 @@ function AuthGate() {
                 required
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="e.g. Adaobi Nwosu"
+                placeholder="Your name"
                 className="w-full min-h-[44px] border border-brand-border px-3.5 py-2.5 text-sm bg-brand-canvas focus:outline-none focus:border-brand-ink"
               />
             </div>
@@ -106,7 +113,7 @@ function AuthGate() {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="admin@saluxury.com"
+              placeholder="owner@saluxury.com"
               className="w-full min-h-[44px] border border-brand-border px-3.5 py-2.5 text-sm bg-brand-canvas focus:outline-none focus:border-brand-ink"
             />
           </div>
@@ -134,8 +141,8 @@ function AuthGate() {
             {submitting
               ? "Please wait..."
               : isBootstrapMode
-                ? "Initialize Store & Sign In"
-                : "Sign In to Studio"}
+                ? "Create Owner Account & Enter Studio"
+                : "Sign In to Admin Studio"}
           </button>
         </form>
       </div>
@@ -147,7 +154,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const { user, isLoading, logout } = useAdminAuth();
-  const { data: health } = useApiHealth(apiClient);
+  const { data: overview } = useAdminOverview(apiClient, Boolean(user));
 
   if (isLoading) {
     return (
@@ -161,97 +168,104 @@ export function AdminShell({ children }: { children: ReactNode }) {
     return <AuthGate />;
   }
 
+  const pendingOrders = overview?.toFulfilCount ?? 0;
+
   const sidebarContent = (
-    <div className="h-full flex flex-col justify-between p-6 bg-brand-ink text-brand-onInk">
-      <div className="space-y-8">
-        <div className="flex items-start justify-between gap-2">
-          <div className="space-y-1">
-            <p className="font-display text-2xl tracking-[0.2em] uppercase">{brandConfig.name}</p>
-            <p className="text-[10px] tracking-editorial uppercase opacity-60">Merchant Studio</p>
+    <div className="h-full flex flex-col justify-between p-5 bg-brand-canvas border-r border-brand-border">
+      <div className="space-y-7">
+        <div className="flex items-start justify-between gap-2 px-1">
+          <div>
+            <p className="font-display text-xl tracking-[0.22em] uppercase text-brand-ink">
+              {brandConfig.name}
+            </p>
+            <p className="text-[11px] text-brand-muted mt-0.5">Admin Studio</p>
           </div>
           <button
             type="button"
             aria-label="Close navigation"
             onClick={() => setSidebarOpen(false)}
-            className="lg:hidden -mr-2 -mt-1 p-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-white/80 hover:text-white"
+            className="lg:hidden -mr-2 -mt-1 p-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-brand-muted hover:text-brand-ink"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <nav className="space-y-1">
-          {NAV_ITEMS.map(({ label, href, icon: Icon }) => {
+          {NAV_ITEMS.map(({ label, href, icon: Icon, showOrderBadge }) => {
             const active = href === "/" ? pathname === "/" : pathname.startsWith(href);
             return (
               <Link
                 key={href}
                 href={href}
                 onClick={() => setSidebarOpen(false)}
-                className={`w-full min-h-[44px] flex items-center gap-3 px-3 py-2.5 text-xs tracking-wide transition-colors ${
+                className={`w-full min-h-[42px] flex items-center justify-between gap-3 px-3 py-2 text-[13px] transition-colors ${
                   active
-                    ? "bg-white/15 text-white font-medium"
-                    : "text-white/65 hover:text-white hover:bg-white/5"
+                    ? "bg-brand-ink text-brand-onInk font-medium"
+                    : "text-brand-ink/75 hover:text-brand-ink hover:bg-brand-surface"
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" strokeWidth={1.6} />
-                <span className="truncate">{label}</span>
+                <span className="flex items-center gap-3 min-w-0">
+                  <Icon className="w-4 h-4 shrink-0" strokeWidth={1.6} />
+                  <span className="truncate">{label}</span>
+                </span>
+                {showOrderBadge && pendingOrders > 0 && (
+                  <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-brand-accent text-white tabular-nums">
+                    {pendingOrders}
+                  </span>
+                )}
               </Link>
             );
           })}
         </nav>
       </div>
 
-      <div className="border-t border-white/15 pt-5 space-y-3 text-xs">
-        <div className="space-y-0.5">
-          <p className="text-white font-medium truncate">{user.fullName}</p>
-          <p className="text-[11px] text-white/60 truncate">{user.email}</p>
+      <div className="border-t border-brand-border pt-4 space-y-2.5 text-xs">
+        <div className="px-1">
+          <p className="text-brand-ink font-medium truncate">{user.fullName}</p>
+          <p className="text-[11px] text-brand-muted truncate">{user.email}</p>
         </div>
-        <div className="flex items-center justify-between text-white/70">
-          <span>Cloud DB</span>
-          <span className="text-white font-medium capitalize">{health?.database ?? "standby"}</span>
-        </div>
-        <div className="flex flex-col gap-2 pt-1">
-          <a
-            href="http://localhost:3000"
-            target="_blank"
-            rel="noreferrer"
-            className="min-h-[40px] inline-flex items-center justify-between w-full border border-white/25 px-3 py-2 text-[11px] uppercase tracking-caps hover:bg-white/10 transition-colors"
-          >
-            View Live Store
-            <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-          <button
-            type="button"
-            onClick={logout}
-            className="min-h-[40px] inline-flex items-center justify-between w-full px-3 py-2 text-[11px] uppercase tracking-caps text-white/70 hover:text-white hover:bg-white/5 transition-colors"
-          >
-            Sign Out
-            <LogOut className="w-3.5 h-3.5" />
-          </button>
-        </div>
+        <a
+          href="http://localhost:3000"
+          target="_blank"
+          rel="noreferrer"
+          className="min-h-[38px] inline-flex items-center justify-between w-full border border-brand-border px-3 py-1.5 text-[11px] uppercase tracking-caps text-brand-ink hover:border-brand-ink transition-colors"
+        >
+          View Storefront
+          <ExternalLink className="w-3.5 h-3.5" />
+        </a>
+        <button
+          type="button"
+          onClick={logout}
+          className="min-h-[38px] inline-flex items-center justify-between w-full px-3 py-1.5 text-[11px] uppercase tracking-caps text-brand-muted hover:text-brand-ink hover:bg-brand-surface transition-colors"
+        >
+          Sign Out
+          <LogOut className="w-3.5 h-3.5" />
+        </button>
       </div>
     </div>
   );
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row overflow-x-clip">
-      <header className="lg:hidden sticky top-0 z-30 h-16 bg-brand-ink text-brand-onInk px-4 flex items-center justify-between border-b border-white/10">
+    <div className="min-h-screen flex flex-col lg:flex-row bg-brand-surface overflow-x-clip">
+      {/* Mobile / Tablet Fixed-Height Top Header (0 CLS) */}
+      <header className="lg:hidden sticky top-0 z-30 h-16 bg-brand-canvas px-4 flex items-center justify-between border-b border-brand-border">
         <button
           type="button"
           aria-label="Open studio navigation"
           onClick={() => setSidebarOpen(true)}
-          className="-ml-2 p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
+          className="-ml-2 p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-brand-ink"
         >
           <Menu className="w-5 h-5" strokeWidth={1.6} />
         </button>
         <span className="font-display text-lg tracking-[0.2em] uppercase">{brandConfig.name}</span>
-        <span className="text-[10px] tracking-caps uppercase text-white/70">Studio</span>
+        <span className="text-[10px] tracking-caps uppercase text-brand-muted">Admin</span>
       </header>
 
+      {/* Fixed Overlay Drawer on Mobile/Tablet */}
       {sidebarOpen && (
         <div className="fixed inset-0 z-50 lg:hidden">
           <div
-            className="fixed inset-0 bg-black/50"
+            className="fixed inset-0 bg-black/40"
             onClick={() => setSidebarOpen(false)}
             aria-hidden="true"
           />
@@ -259,6 +273,7 @@ export function AdminShell({ children }: { children: ReactNode }) {
         </div>
       )}
 
+      {/* Desktop Persistent White Sidebar */}
       <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">
         {sidebarContent}
       </aside>

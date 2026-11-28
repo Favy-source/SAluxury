@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ProductStatusSchema } from "./catalog";
-import { UserRoleSchema } from "./commerce";
+import { OrderStatusSchema, UserRoleSchema } from "./commerce";
 import { StorefrontSectionTypeSchema } from "./storefront";
 
 export const AuthUserSchema = z.object({
@@ -42,11 +42,21 @@ export const UpsertCategoryInputSchema = z.object({
   name: z.string().min(1),
   slug: z.string().min(1).optional(),
   description: z.string().nullable().optional(),
-  imageUrl: z.string().url().nullable().optional().or(z.literal("")),
+  imageUrl: z.string().nullable().optional(),
   sortOrder: z.number().int().default(0),
   isVisible: z.boolean().default(true),
 });
 export type UpsertCategoryInput = z.infer<typeof UpsertCategoryInputSchema>;
+
+export const UpsertCollectionInputSchema = z.object({
+  title: z.string().min(1),
+  slug: z.string().min(1).optional(),
+  description: z.string().nullable().optional(),
+  imageUrl: z.string().nullable().optional(),
+  sortOrder: z.number().int().default(0),
+  isVisible: z.boolean().default(true),
+});
+export type UpsertCollectionInput = z.infer<typeof UpsertCollectionInputSchema>;
 
 export const UpsertVariantInputSchema = z.object({
   sku: z.string().min(1),
@@ -68,7 +78,7 @@ export const UpsertColorwayInputSchema = z.object({
   name: z.string().min(1),
   slug: z.string().min(1).optional(),
   hexCode: z.string().regex(/^#[0-9A-Fa-f]{6}$/, "Must be a 6-digit hex color"),
-  swatchImageUrl: z.string().url().nullable().optional().or(z.literal("")),
+  swatchImageUrl: z.string().nullable().optional(),
   sortOrder: z.number().int().default(0),
   media: z.array(UpsertMediaInputSchema).default([]),
   variants: z.array(UpsertVariantInputSchema).min(1, "Add at least one size variant"),
@@ -80,8 +90,11 @@ export const UpsertProductInputSchema = z.object({
   slug: z.string().min(1).optional(),
   subtitle: z.string().nullable().optional(),
   description: z.string().min(1),
+  fabricType: z.string().nullable().optional(),
   fabricAndCare: z.string().nullable().optional(),
   fitAndSizing: z.string().nullable().optional(),
+  badge: z.string().nullable().optional(),
+  metaDescription: z.string().nullable().optional(),
   status: ProductStatusSchema.default("DRAFT"),
   featured: z.boolean().default(false),
   categoryId: z.string().nullable().optional(),
@@ -97,7 +110,12 @@ export const UpdateStoreConfigInputSchema = z.object({
   whatsappNumber: z.string().nullable().optional(),
   supportEmail: z.string().email().nullable().optional().or(z.literal("")),
   defaultCurrency: z.enum(["NGN", "USD", "GBP"]).default("NGN"),
+  usdExchangeRate: z.number().positive().default(1600),
+  gbpExchangeRate: z.number().positive().default(2000),
+  usdEnabled: z.boolean().default(true),
+  gbpEnabled: z.boolean().default(true),
   freeShippingThresholdMinor: z.number().int().nonnegative().default(15_000_000),
+  themePreset: z.string().default("monochrome-luxury"),
   accentHex: z.string().nullable().optional(),
 });
 export type UpdateStoreConfigInput = z.infer<typeof UpdateStoreConfigInputSchema>;
@@ -109,8 +127,13 @@ export const UpsertStorefrontSectionInputSchema = z.object({
   subtitle: z.string().nullable().optional(),
   ctaLabel: z.string().nullable().optional(),
   ctaHref: z.string().nullable().optional(),
+  secondaryCtaLabel: z.string().nullable().optional(),
+  secondaryCtaHref: z.string().nullable().optional(),
+  textTheme: z.string().default("light"),
   desktopImageUrl: z.string().nullable().optional(),
   mobileImageUrl: z.string().nullable().optional(),
+  startsAt: z.string().nullable().optional(),
+  endsAt: z.string().nullable().optional(),
   sortOrder: z.number().int().default(0),
   isActive: z.boolean().default(true),
 });
@@ -126,6 +149,30 @@ export const UpsertShippingZoneInputSchema = z.object({
 });
 export type UpsertShippingZoneInput = z.infer<typeof UpsertShippingZoneInputSchema>;
 
+export const PromoCodeSchema = z.object({
+  id: z.string(),
+  code: z.string(),
+  type: z.enum(["PERCENTAGE", "FIXED_MINOR"]),
+  value: z.number().int().positive(),
+  minOrderMinor: z.number().int().nonnegative().nullable().optional(),
+  maxUses: z.number().int().positive().nullable().optional(),
+  usedCount: z.number().int().nonnegative(),
+  expiresAt: z.string().nullable().optional(),
+  isActive: z.boolean(),
+});
+export type PromoCode = z.infer<typeof PromoCodeSchema>;
+
+export const UpsertPromoCodeInputSchema = z.object({
+  code: z.string().min(2),
+  type: z.enum(["PERCENTAGE", "FIXED_MINOR"]),
+  value: z.number().int().positive(),
+  minOrderMinor: z.number().int().nonnegative().nullable().optional(),
+  maxUses: z.number().int().positive().nullable().optional(),
+  expiresAt: z.string().nullable().optional(),
+  isActive: z.boolean().default(true),
+});
+export type UpsertPromoCodeInput = z.infer<typeof UpsertPromoCodeInputSchema>;
+
 export const UploadMediaResponseSchema = z.object({
   url: z.string(),
   filename: z.string(),
@@ -133,13 +180,43 @@ export const UploadMediaResponseSchema = z.object({
 });
 export type UploadMediaResponse = z.infer<typeof UploadMediaResponseSchema>;
 
+export const AdminOrderSummarySchema = z.object({
+  id: z.string(),
+  orderNumber: z.string(),
+  customerName: z.string(),
+  customerEmail: z.string(),
+  shippingZoneName: z.string(),
+  status: OrderStatusSchema,
+  totalMinor: z.number().int(),
+  currency: z.string(),
+  createdAt: z.string(),
+});
+export type AdminOrderSummary = z.infer<typeof AdminOrderSummarySchema>;
+
+export const LowStockItemSchema = z.object({
+  variantId: z.string(),
+  productId: z.string(),
+  productTitle: z.string(),
+  colorwayName: z.string(),
+  colorwayHex: z.string(),
+  imageUrl: z.string().nullable().optional(),
+  size: z.string(),
+  stockQty: z.number().int(),
+});
+export type LowStockItem = z.infer<typeof LowStockItemSchema>;
+
 export const AdminOverviewSchema = z.object({
+  revenueMinor: z.number().int(),
+  ordersCount: z.number().int(),
+  averageOrderMinor: z.number().int(),
+  toFulfilCount: z.number().int(),
   publishedProducts: z.number().int(),
   draftProducts: z.number().int(),
   archivedProducts: z.number().int(),
   categories: z.number().int(),
   shippingZones: z.number().int(),
-  orders: z.number().int(),
   lowStockVariants: z.number().int(),
+  recentOrders: z.array(AdminOrderSummarySchema),
+  lowStockItems: z.array(LowStockItemSchema),
 });
 export type AdminOverview = z.infer<typeof AdminOverviewSchema>;

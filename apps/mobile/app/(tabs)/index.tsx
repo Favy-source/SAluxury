@@ -1,102 +1,182 @@
-import { ScrollView, Text, View, Pressable } from "react-native";
+import { Image, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
+import { Ionicons } from "@expo/vector-icons";
 import { brandConfig, formatMoney } from "@saluxury/brand-config";
-import { useApiHealth, useCategories, useStorefrontConfig } from "@saluxury/api-client";
+import { useCategories, useProducts, useStorefrontConfig } from "@saluxury/api-client";
+import { colors } from "@saluxury/ui-tokens";
 import { apiClient } from "@/lib/api";
 
 export default function MobileHomeScreen() {
   const router = useRouter();
-  const { data: health } = useApiHealth(apiClient);
   const { data: storeConfig } = useStorefrontConfig(apiClient);
   const { data: categoriesData } = useCategories(apiClient);
+  const { data: newArrivalsData } = useProducts(apiClient, { sort: "newest", limit: 6 });
 
   const brandName = storeConfig?.brandName ?? brandConfig.name;
-  const hero = storeConfig?.sections?.[0] ?? {
-    eyebrow: "NEW SEASON EDITORIAL",
-    title: "Architectural Form. Effortless Luxury.",
-    subtitle: "Elevated clothing and accessories crafted for movement and presence.",
-    ctaLabel: "Explore Collection",
-  };
-
-  const categories = categoriesData?.items?.length
-    ? categoriesData.items
-    : brandConfig.defaultNavigation.map((c) => ({
-        id: c.slug,
-        slug: c.slug,
-        name: c.label,
-      }));
+  const hero = storeConfig?.sections?.find((s) => s.type === "HERO");
+  const categories = categoriesData?.items ?? [];
+  const products = newArrivalsData?.items ?? [];
 
   return (
     <SafeAreaView className="flex-1 bg-brand-canvas" edges={["top"]}>
+      {/* Fixed-Height Mobile Header (Matches Mockup (1) Page 1) */}
+      <View className="h-14 px-4 flex-row items-center justify-between border-b border-brand-border bg-brand-canvas">
+        <Pressable
+          onPress={() => router.push("/(tabs)/shop")}
+          hitSlop={10}
+          className="w-10 h-10 items-center justify-center"
+        >
+          <Ionicons name="menu-outline" size={24} color={colors.ink} />
+        </Pressable>
+        <Text className="text-base tracking-[0.26em] uppercase font-medium text-brand-ink">
+          {brandName}
+        </Text>
+        <Pressable
+          onPress={() => router.push("/search")}
+          hitSlop={10}
+          className="w-10 h-10 items-center justify-center"
+        >
+          <Ionicons name="search-outline" size={22} color={colors.ink} />
+        </Pressable>
+      </View>
+
       <ScrollView showsVerticalScrollIndicator={false}>
         {/* Announcement Strip */}
-        <View className="bg-brand-ink py-2 px-4">
-          <Text className="text-brand-onInk text-[10px] tracking-caps uppercase text-center">
-            Free {brandConfig.contact.city} Express Over{" "}
-            {formatMoney(
-              brandConfig.commerce.freeShippingThresholdMinor,
-              brandConfig.commerce.defaultCurrency
-            )}
+        <View className="bg-brand-ink py-2.5 px-4">
+          <Text
+            numberOfLines={1}
+            className="text-brand-onInk text-[10px] tracking-caps uppercase text-center"
+          >
+            {storeConfig?.announcementText ??
+              `Free ${brandConfig.contact.city} Delivery Over ${formatMoney(
+                brandConfig.commerce.freeShippingThresholdMinor,
+                brandConfig.commerce.defaultCurrency
+              )}`}
           </Text>
         </View>
 
-        {/* Wordmark Header */}
-        <View className="px-5 py-4 border-b border-brand-border flex-row items-center justify-between">
-          <Text className="text-xl tracking-[0.22em] uppercase font-medium text-brand-ink">
-            {brandName}
-          </Text>
-          <View className="px-2.5 py-1 border border-brand-border bg-brand-surface">
-            <Text className="text-[10px] uppercase tracking-caps text-brand-muted">
-              {health ? "API Live" : "Offline"}
+        {/* 4:5 Editorial Hero Artwork (Matches Mockup (1) Page 1) */}
+        <View className="w-full aspect-[4/5] bg-[#262320] relative justify-end p-6 overflow-hidden">
+          {(hero?.mobileImageUrl || hero?.desktopImageUrl) && (
+            <Image
+              source={{ uri: hero.mobileImageUrl || hero.desktopImageUrl || "" }}
+              className="absolute inset-0 w-full h-full"
+              resizeMode="cover"
+            />
+          )}
+          <View className="absolute inset-0 bg-black/35" />
+          <View className="z-10">
+            <Text className="text-white/80 text-[10px] tracking-editorial uppercase mb-2">
+              {hero?.eyebrow ?? `${brandConfig.shortName} · ${brandConfig.contact.city.toUpperCase()}`}
             </Text>
+            <Text className="text-white text-4xl font-light leading-tight mb-5">
+              {hero?.title ?? "Architecture in motion"}
+            </Text>
+            <Pressable
+              onPress={() => router.push("/(tabs)/shop")}
+              className="bg-white py-3.5 px-6 self-start"
+            >
+              <Text className="text-brand-ink text-[11px] tracking-caps uppercase font-medium">
+                {hero?.ctaLabel ?? "Shop the Edit"}
+              </Text>
+            </Pressable>
           </View>
         </View>
 
-        {/* Editorial Hero Card */}
-        <View className="bg-brand-surface px-6 py-12 border-b border-brand-border">
-          {hero.eyebrow ? (
-            <Text className="text-[10px] tracking-editorial uppercase text-brand-muted mb-3">
-              {hero.eyebrow}
-            </Text>
-          ) : null}
-          <Text className="text-4xl leading-tight font-light text-brand-ink mb-4">
-            {hero.title}
-          </Text>
-          {hero.subtitle ? (
-            <Text className="text-sm leading-relaxed text-brand-muted mb-7">
-              {hero.subtitle}
-            </Text>
-          ) : null}
-          <Pressable
-            onPress={() => router.push("/(tabs)/shop")}
-            className="bg-brand-ink py-4 px-6 self-start"
+        {/* Horizontal Category Chips */}
+        {categories.length > 0 && (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ paddingHorizontal: 16, paddingVertical: 18, gap: 10 }}
           >
-            <Text className="text-brand-onInk text-xs tracking-caps uppercase font-medium">
-              {hero.ctaLabel ?? "Explore Collection"}
-            </Text>
-          </Pressable>
-        </View>
-
-        {/* Department Pills */}
-        <View className="px-5 py-8">
-          <Text className="text-[10px] tracking-editorial uppercase text-brand-muted mb-1">
-            Departments
-          </Text>
-          <Text className="text-2xl font-light text-brand-ink mb-5">Curated Categories</Text>
-
-          <View className="gap-3">
-            {categories.map((cat) => (
+            {categories.map((cat, idx) => (
               <Pressable
                 key={cat.id}
-                onPress={() => router.push("/(tabs)/shop")}
-                className="bg-brand-surface border border-brand-border px-5 py-5 flex-row items-center justify-between"
+                onPress={() =>
+                  router.push({ pathname: "/(tabs)/shop", params: { category: cat.slug } })
+                }
+                className={`px-5 py-3 border ${
+                  idx === 0
+                    ? "bg-brand-ink border-brand-ink"
+                    : "bg-brand-canvas border-brand-border"
+                }`}
               >
-                <Text className="text-base font-medium text-brand-ink">{cat.name}</Text>
-                <Text className="text-xs uppercase tracking-caps text-brand-muted">Explore →</Text>
+                <Text
+                  className={`text-xs font-medium ${
+                    idx === 0 ? "text-brand-onInk" : "text-brand-ink"
+                  }`}
+                >
+                  {cat.name}
+                </Text>
               </Pressable>
             ))}
+          </ScrollView>
+        )}
+
+        {/* New Arrivals Live Grid */}
+        <View className="px-4 pt-3 pb-10">
+          <View className="flex-row items-end justify-between mb-4">
+            <Text className="text-2xl font-light text-brand-ink">New arrivals</Text>
+            <Pressable onPress={() => router.push("/(tabs)/shop")}>
+              <Text className="text-[11px] tracking-caps uppercase underline text-brand-ink">
+                View all
+              </Text>
+            </Pressable>
           </View>
+
+          {products.length === 0 ? (
+            <View className="border border-brand-border bg-brand-surface p-8 items-center">
+              <Text className="text-sm font-medium text-brand-ink mb-1">
+                Ready for Live Inventory
+              </Text>
+              <Text className="text-xs text-brand-muted text-center">
+                Publish pieces in Web or Mobile Admin Studio and they appear here immediately.
+              </Text>
+            </View>
+          ) : (
+            <View className="flex-row flex-wrap justify-between gap-y-6">
+              {products.map((product) => {
+                const cw = product.colorways[0];
+                const img = cw?.media[0]?.url;
+                const price = cw?.variants[0]?.priceMinor ?? 0;
+                return (
+                  <Pressable
+                    key={product.id}
+                    onPress={() => router.push(`/product/${product.slug}`)}
+                    className="w-[48%]"
+                  >
+                    <View
+                      className="w-full aspect-[3/4] border border-brand-border overflow-hidden mb-2"
+                      style={{ backgroundColor: cw?.hexCode ?? "#F6F5F3" }}
+                    >
+                      {img && (
+                        <Image
+                          source={{ uri: img }}
+                          className="w-full h-full"
+                          resizeMode="cover"
+                        />
+                      )}
+                      {product.badge && (
+                        <View className="absolute top-2 left-2 bg-white px-2 py-0.5">
+                          <Text className="text-[9px] uppercase tracking-caps font-medium text-brand-ink">
+                            {product.badge}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                    <Text numberOfLines={1} className="text-xs font-medium text-brand-ink">
+                      {product.title}
+                    </Text>
+                    <Text className="text-xs text-brand-muted mt-0.5">
+                      {formatMoney(price, brandConfig.commerce.defaultCurrency)}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          )}
         </View>
       </ScrollView>
     </SafeAreaView>

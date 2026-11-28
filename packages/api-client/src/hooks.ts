@@ -1,20 +1,24 @@
 import { useQuery } from "@tanstack/react-query";
-import type { SaluxuryApiClient } from "./client";
+import type { CatalogFilterParams, SaluxuryApiClient } from "./client";
 
 export const queryKeys = {
   health: ["health"] as const,
   storefrontConfig: ["storefront", "config"] as const,
   categories: ["catalog", "categories"] as const,
+  collections: ["catalog", "collections"] as const,
   shippingZones: ["storefront", "shipping-zones"] as const,
-  products: (filters?: { category?: string; search?: string; featured?: boolean }) =>
-    ["catalog", "products", filters ?? {}] as const,
+  products: (filters?: CatalogFilterParams) => ["catalog", "products", filters ?? {}] as const,
   productBySlug: (slug: string) => ["catalog", "product", slug] as const,
   authStatus: ["auth", "status"] as const,
   me: ["auth", "me"] as const,
   adminOverview: ["admin", "overview"] as const,
   adminCategories: ["admin", "categories"] as const,
+  adminCollections: ["admin", "collections"] as const,
   adminProducts: (status?: string) => ["admin", "products", status ?? "ALL"] as const,
   adminProduct: (id: string) => ["admin", "product", id] as const,
+  adminOrders: ["admin", "orders"] as const,
+  adminCustomers: ["admin", "customers"] as const,
+  adminPromoCodes: ["admin", "promo-codes"] as const,
   adminStoreConfig: ["admin", "store-config"] as const,
   adminShippingZones: ["admin", "shipping-zones"] as const,
 };
@@ -43,13 +47,26 @@ export function useCategories(client: SaluxuryApiClient) {
   });
 }
 
-export function useProducts(
-  client: SaluxuryApiClient,
-  filters?: { category?: string; search?: string; featured?: boolean }
-) {
+export function useCollections(client: SaluxuryApiClient) {
+  return useQuery({
+    queryKey: queryKeys.collections,
+    queryFn: () => client.getCollections(),
+    staleTime: 60_000,
+  });
+}
+
+export function useProducts(client: SaluxuryApiClient, filters?: CatalogFilterParams) {
   return useQuery({
     queryKey: queryKeys.products(filters),
     queryFn: () => client.getProducts(filters),
+  });
+}
+
+export function useProductBySlug(client: SaluxuryApiClient, slug: string) {
+  return useQuery({
+    queryKey: queryKeys.productBySlug(slug),
+    queryFn: () => client.getProductBySlug(slug),
+    enabled: Boolean(slug),
   });
 }
 
@@ -69,6 +86,14 @@ export function useAdminCategories(client: SaluxuryApiClient, enabled = true) {
   });
 }
 
+export function useAdminCollections(client: SaluxuryApiClient, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.adminCollections,
+    queryFn: () => client.getAdminCollections(),
+    enabled,
+  });
+}
+
 export function useAdminProducts(client: SaluxuryApiClient, status?: string, enabled = true) {
   return useQuery({
     queryKey: queryKeys.adminProducts(status),
@@ -82,6 +107,30 @@ export function useAdminProduct(client: SaluxuryApiClient, id: string, enabled =
     queryKey: queryKeys.adminProduct(id),
     queryFn: () => client.getAdminProduct(id),
     enabled: enabled && Boolean(id),
+  });
+}
+
+export function useAdminOrders(client: SaluxuryApiClient, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.adminOrders,
+    queryFn: () => client.getAdminOrders(),
+    enabled,
+  });
+}
+
+export function useAdminCustomers(client: SaluxuryApiClient, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.adminCustomers,
+    queryFn: () => client.getAdminCustomers(),
+    enabled,
+  });
+}
+
+export function useAdminPromoCodes(client: SaluxuryApiClient, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.adminPromoCodes,
+    queryFn: () => client.getAdminPromoCodes(),
+    enabled,
   });
 }
 

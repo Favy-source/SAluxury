@@ -1,344 +1,300 @@
 "use client";
 
-import { useState } from "react";
 import Link from "next/link";
-import { Search, ShoppingBag, User, Heart, ArrowRight, Menu, X } from "lucide-react";
-import { brandConfig, formatMoney } from "@saluxury/brand-config";
-import { useApiHealth, useCategories, useProducts, useStorefrontConfig } from "@saluxury/api-client";
+import { ArrowRight, MessageCircle } from "lucide-react";
+import { brandConfig } from "@saluxury/brand-config";
+import {
+  useCategories,
+  useCollections,
+  useProducts,
+  useStorefrontConfig,
+} from "@saluxury/api-client";
 import { apiClient } from "@/lib/api";
+import { StorefrontChrome } from "@/components/StorefrontChrome";
+import { ProductCard } from "@/components/ProductCard";
 
-export default function StorefrontHome() {
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+const DEFAULT_CATEGORY_TONES = ["#D7CCC0", "#9E968E", "#7B5B3F", "#3A3A38"];
+const DEFAULT_COLLECTION_TONES = ["#B6A28B", "#3B4A66", "#23211E"];
 
-  const { data: health } = useApiHealth(apiClient);
+export default function StorefrontHomePage() {
   const { data: storeConfig } = useStorefrontConfig(apiClient);
-  const { data: categoriesData } = useCategories(apiClient);
-  const { data: productsData } = useProducts(apiClient, { featured: true });
+  const { data: categoriesData, isLoading: catsLoading } = useCategories(apiClient);
+  const { data: collectionsData } = useCollections(apiClient);
+  const { data: newArrivalsData, isLoading: prodsLoading } = useProducts(apiClient, {
+    sort: "newest",
+    limit: 4,
+  });
 
-  const brandName = storeConfig?.brandName ?? brandConfig.name;
-  const announcement =
-    storeConfig?.announcementText ??
-    `Complimentary Express Delivery in ${brandConfig.contact.city} on Orders Over ${formatMoney(
-      brandConfig.commerce.freeShippingThresholdMinor,
-      brandConfig.commerce.defaultCurrency
-    )}`;
-
-  const navItems = categoriesData?.items?.length
-    ? categoriesData.items
-    : brandConfig.defaultNavigation.map((item, idx) => ({
-        id: item.slug,
-        slug: item.slug,
-        name: item.label,
-        sortOrder: idx,
-      }));
-
-  const hero = storeConfig?.sections?.[0] ?? {
-    eyebrow: "NEW SEASON EDITORIAL",
-    title: "Architectural Form. Effortless Luxury.",
-    subtitle:
-      "Elevated clothing and accessories crafted for movement, presence, and timeless ease.",
-    ctaLabel: "Explore Collection",
-    ctaHref: "/shop",
-  };
-
-  const featuredProducts = productsData?.items ?? [];
+  const hero = storeConfig?.sections?.find((s) => s.type === "HERO");
+  const categories = categoriesData?.items ?? [];
+  const collections = collectionsData?.items ?? [];
+  const newArrivals = newArrivalsData?.items ?? [];
+  const whatsappClean = (
+    storeConfig?.whatsappNumber ?? brandConfig.contact.whatsappNumber
+  ).replace(/[^0-9]/g, "");
 
   return (
-    <div className="min-h-screen flex flex-col overflow-x-clip">
-      {/* Fixed-height Announcement Bar (prevents CLS when dynamic text loads) */}
-      <div className="h-9 bg-brand-ink text-brand-onInk px-4 flex items-center justify-center">
-        <p className="text-[10px] sm:text-[11px] tracking-caps uppercase truncate max-w-full">
-          {announcement}
-        </p>
-      </div>
+    <StorefrontChrome>
+      {/* 1. Full-Bleed Dark Editorial Hero (16:9 desktop / 4:5 mobile — Matches Mockup Page 1) */}
+      <section className="relative bg-[#262320] text-white overflow-hidden">
+        <div className="relative min-h-[480px] sm:min-h-[540px] lg:aspect-[16/9] lg:max-h-[700px] w-full flex items-end">
+          {hero?.desktopImageUrl && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={hero.desktopImageUrl}
+              alt={hero.title}
+              className="hidden sm:block absolute inset-0 w-full h-full object-cover"
+            />
+          )}
+          {(hero?.mobileImageUrl || hero?.desktopImageUrl) && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={hero.mobileImageUrl || hero.desktopImageUrl || ""}
+              alt={hero.title}
+              className="sm:hidden absolute inset-0 w-full h-full object-cover"
+            />
+          )}
+          <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/25 to-black/15" />
 
-      {/* Sticky Editorial Navigation (fixed h-16, zero CLS) */}
-      <header className="sticky top-0 z-30 h-16 bg-brand-canvas/95 backdrop-blur border-b border-brand-border">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-full flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              aria-label="Open navigation menu"
-              onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden -ml-2 p-2.5 min-w-[44px] min-h-[44px] inline-flex items-center justify-center text-brand-ink"
-            >
-              <Menu className="w-5 h-5" strokeWidth={1.6} />
-            </button>
-
-            <Link
-              href="/"
-              className="font-display text-xl sm:text-2xl tracking-[0.2em] uppercase font-medium whitespace-nowrap truncate"
-            >
-              {brandName}
-            </Link>
+          <div className="relative z-10 max-w-[1380px] w-full mx-auto px-4 sm:px-6 pb-12 sm:pb-16 lg:pb-20 pt-24 space-y-4 sm:space-y-5">
+            <p className="text-[10px] sm:text-[11px] tracking-editorial uppercase text-white/80 min-h-[1rem]">
+              {hero?.eyebrow ?? `${brandConfig.shortName} · ${brandConfig.contact.city.toUpperCase()}`}
+            </p>
+            <h1 className="font-display text-4xl sm:text-6xl lg:text-7xl font-normal leading-[1.02] tracking-tight max-w-3xl">
+              {hero?.title ?? "Architecture in motion"}
+            </h1>
+            <p className="text-xs sm:text-sm text-white/85 max-w-md leading-relaxed">
+              {hero?.subtitle ??
+                "Sculpted tailoring and hand-finished textiles, cut in Lagos for heat, movement and presence."}
+            </p>
+            <div className="pt-2 flex flex-wrap items-center gap-3">
+              <Link
+                href={hero?.ctaHref || "/shop?category=women"}
+                className="min-h-[46px] px-7 bg-white text-brand-ink text-[11px] tracking-caps uppercase font-medium inline-flex items-center justify-center hover:opacity-90 transition-opacity"
+              >
+                {hero?.ctaLabel || "Shop Women"}
+              </Link>
+              <Link
+                href={hero?.secondaryCtaHref || "/shop?category=men"}
+                className="min-h-[46px] px-7 border border-white/75 text-white text-[11px] tracking-caps uppercase font-medium inline-flex items-center justify-center hover:bg-white hover:text-brand-ink transition-colors"
+              >
+                {hero?.secondaryCtaLabel || "Shop Men"}
+              </Link>
+            </div>
           </div>
+        </div>
+      </section>
 
-          <nav className="hidden lg:flex items-center gap-7 text-xs tracking-caps uppercase font-medium">
-            {navItems.map((cat) => (
+      {/* 2. Shop by Category (4-col 3:4 Editorial Cards — Matches Mockup Page 1) */}
+      <section className="max-w-[1380px] mx-auto px-4 sm:px-6 py-14 sm:py-20">
+        <div className="flex items-end justify-between mb-8">
+          <h2 className="font-display text-3xl sm:text-4xl font-normal">Shop by category</h2>
+          <Link
+            href="/shop"
+            className="text-[11px] tracking-caps uppercase border-b border-brand-ink pb-0.5"
+          >
+            View all
+          </Link>
+        </div>
+
+        {catsLoading ? (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+            {[1, 2, 3, 4].map((n) => (
+              <div key={n} className="space-y-3">
+                <div className="aspect-[3/4] bg-brand-surface animate-pulse" />
+                <div className="h-4 w-24 bg-brand-surface animate-pulse" />
+              </div>
+            ))}
+          </div>
+        ) : categories.length === 0 ? (
+          <div className="border border-brand-border bg-brand-surface/50 p-10 text-center space-y-2">
+            <p className="font-display text-2xl">Departments ready for merchandising</p>
+            <p className="text-xs text-brand-muted max-w-md mx-auto">
+              Add your departments (Women, Men, Accessories, New Arrivals) in the Admin Studio and
+              they will appear here live.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+            {categories.slice(0, 4).map((cat, idx) => (
               <Link
                 key={cat.id}
-                href={`#${cat.slug}`}
-                className="text-brand-ink/80 hover:text-brand-ink transition-colors whitespace-nowrap"
+                href={`/shop?category=${encodeURIComponent(cat.slug)}`}
+                className="group block space-y-3"
               >
-                {cat.name}
+                <div
+                  className="relative aspect-[3/4] w-full overflow-hidden"
+                  style={{ backgroundColor: DEFAULT_CATEGORY_TONES[idx % DEFAULT_CATEGORY_TONES.length] }}
+                >
+                  {cat.imageUrl && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img
+                      src={cat.imageUrl}
+                      alt={cat.name}
+                      loading="lazy"
+                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+                    />
+                  )}
+                </div>
+                <div className="flex items-center justify-between text-[11px] tracking-caps uppercase font-medium">
+                  <span>{cat.name}</span>
+                  <ArrowRight className="w-3.5 h-3.5 text-brand-muted group-hover:translate-x-1 transition-transform" />
+                </div>
               </Link>
             ))}
-          </nav>
-
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-            <button
-              type="button"
-              aria-label="Search"
-              className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center text-brand-ink/80 hover:text-brand-ink"
-            >
-              <Search className="w-[18px] h-[18px]" strokeWidth={1.6} />
-            </button>
-            <button
-              type="button"
-              aria-label="Wishlist"
-              className="hidden sm:inline-flex min-w-[40px] min-h-[40px] items-center justify-center text-brand-ink/80 hover:text-brand-ink"
-            >
-              <Heart className="w-[18px] h-[18px]" strokeWidth={1.6} />
-            </button>
-            <button
-              type="button"
-              aria-label="Account"
-              className="hidden sm:inline-flex min-w-[40px] min-h-[40px] items-center justify-center text-brand-ink/80 hover:text-brand-ink"
-            >
-              <User className="w-[18px] h-[18px]" strokeWidth={1.6} />
-            </button>
-            <button
-              type="button"
-              aria-label="Shopping Bag"
-              className="min-w-[44px] min-h-[44px] px-2 inline-flex items-center justify-center gap-1.5 text-brand-ink/80 hover:text-brand-ink"
-            >
-              <ShoppingBag className="w-[18px] h-[18px]" strokeWidth={1.6} />
-              <span className="text-xs font-medium tabular-nums">0</span>
-            </button>
           </div>
+        )}
+      </section>
+
+      {/* 3. New Arrivals (4-col Live Swatch Cards — Matches Mockup Page 2) */}
+      <section className="max-w-[1380px] mx-auto px-4 sm:px-6 pb-16 sm:pb-24">
+        <div className="flex items-end justify-between mb-8">
+          <div>
+            <p className="text-[10px] tracking-editorial uppercase text-brand-muted mb-1">
+              Just Landed
+            </p>
+            <h2 className="font-display text-3xl sm:text-4xl font-normal">New arrivals</h2>
+          </div>
+          <Link
+            href="/shop"
+            className="text-[11px] tracking-caps uppercase border-b border-brand-ink pb-0.5"
+          >
+            View all
+          </Link>
         </div>
-      </header>
 
-      {/* Fixed Overlay Mobile Drawer (never causes document reflow / CLS) */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
-          <div
-            className="fixed inset-0 bg-black/40"
-            onClick={() => setMobileMenuOpen(false)}
-            aria-hidden="true"
-          />
-          <aside className="fixed inset-y-0 left-0 w-[85vw] max-w-xs bg-brand-canvas border-r border-brand-border flex flex-col justify-between p-6">
-            <div className="space-y-6">
-              <div className="flex items-center justify-between border-b border-brand-border pb-4">
-                <span className="font-display text-xl tracking-[0.2em] uppercase">
-                  {brandName}
-                </span>
-                <button
-                  type="button"
-                  aria-label="Close navigation menu"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="p-2 min-w-[44px] min-h-[44px] inline-flex items-center justify-center"
-                >
-                  <X className="w-5 h-5" strokeWidth={1.6} />
-                </button>
-              </div>
-              <nav className="flex flex-col">
-                {navItems.map((cat) => (
-                  <Link
-                    key={cat.id}
-                    href={`#${cat.slug}`}
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="py-3.5 border-b border-brand-border/60 text-xs tracking-caps uppercase font-medium flex items-center justify-between"
-                  >
-                    {cat.name}
-                    <ArrowRight className="w-4 h-4 text-brand-muted" />
-                  </Link>
-                ))}
-              </nav>
-            </div>
-            <div className="pt-6 border-t border-brand-border flex items-center gap-4 text-xs uppercase tracking-caps text-brand-muted">
-              <span className="inline-flex items-center gap-1.5">
-                <User className="w-4 h-4" /> Account
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <Heart className="w-4 h-4" /> Saved
-              </span>
-            </div>
-          </aside>
-        </div>
-      )}
-
-      {/* Hero Section (reserved min-height prevents CLS on hydration/CMS load) */}
-      <main className="flex-1">
-        <section className="relative bg-brand-surface border-b border-brand-border min-h-[420px] sm:min-h-[480px] lg:min-h-[540px] flex items-center">
-          <div className="w-full max-w-7xl mx-auto px-4 sm:px-6 py-16 sm:py-24 lg:py-28 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-end">
-            <div className="lg:col-span-8 space-y-5 sm:space-y-6">
-              <p className="text-[11px] sm:text-xs tracking-editorial uppercase text-brand-muted min-h-[1rem]">
-                {hero.eyebrow ?? ""}
-              </p>
-              <h1 className="font-display text-4xl sm:text-5xl md:text-6xl lg:text-7xl font-normal leading-[1.05] tracking-tight">
-                {hero.title}
-              </h1>
-              <p className="text-sm sm:text-base text-brand-muted max-w-xl leading-relaxed min-h-[3rem]">
-                {hero.subtitle ?? ""}
-              </p>
-              <div className="pt-2 flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-3 sm:gap-4">
-                <a
-                  href="#catalog"
-                  className="min-h-[48px] inline-flex items-center justify-center gap-3 bg-brand-ink text-brand-onInk px-7 py-3.5 text-xs tracking-caps uppercase font-medium hover:opacity-90 transition-opacity"
-                >
-                  {hero.ctaLabel ?? "Shop Now"}
-                  <ArrowRight className="w-4 h-4" strokeWidth={1.6} />
-                </a>
-                <a
-                  href="http://localhost:3001"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="min-h-[48px] inline-flex items-center justify-center gap-2 border border-brand-ink px-6 py-3.5 text-xs tracking-caps uppercase font-medium hover:bg-brand-ink hover:text-brand-onInk transition-colors"
-                >
-                  Merchant Studio
-                </a>
-              </div>
-            </div>
-
-            <div className="lg:col-span-4 lg:justify-self-end w-full sm:w-auto">
-              <div className="bg-brand-canvas border border-brand-border p-5 space-y-2 text-xs sm:min-w-[260px]">
-                <p className="tracking-caps uppercase text-brand-muted">Platform Status</p>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-brand-muted">Storefront API</span>
-                  <span className="font-medium tabular-nums">
-                    {health ? "Connected" : "Standby"}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-brand-muted">Cloud Postgres</span>
-                  <span className="font-medium capitalize">
-                    {health?.database ?? "standby"}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-4">
-                  <span className="text-brand-muted">Currency</span>
-                  <span className="font-medium">{brandConfig.commerce.defaultCurrency}</span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        {/* Department Pillars (strict aspect-[3/4] prevents media CLS) */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-20">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-8 sm:mb-10">
-            <div>
-              <p className="text-[11px] tracking-editorial uppercase text-brand-muted mb-1.5">
-                Departments
-              </p>
-              <h2 className="font-display text-3xl sm:text-4xl">Curated Categories</h2>
-            </div>
-            <span className="text-[11px] tracking-caps uppercase text-brand-muted">
-              Managed via Admin Studio
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
-            {navItems.slice(0, 4).map((cat) => (
-              <div
-                key={cat.id}
-                id={cat.slug}
-                className="group relative aspect-[3/4] bg-brand-surface border border-brand-border p-4 sm:p-6 flex flex-col justify-between overflow-hidden"
-              >
-                <span className="text-[10px] tracking-editorial uppercase text-brand-muted">
-                  {brandConfig.shortName}
-                </span>
-                <div className="space-y-1.5 sm:space-y-2">
-                  <h3 className="font-display text-2xl sm:text-3xl leading-tight">{cat.name}</h3>
-                  <p className="text-[11px] sm:text-xs text-brand-muted inline-flex items-center gap-1.5 group-hover:translate-x-1 transition-transform">
-                    Explore <ArrowRight className="w-3.5 h-3.5" />
-                  </p>
-                </div>
+        {prodsLoading ? (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+            {[1, 2, 3, 4].map((n) => (
+              <div key={n} className="space-y-3">
+                <div className="aspect-[3/4] bg-brand-surface animate-pulse" />
+                <div className="h-4 w-3/4 bg-brand-surface animate-pulse" />
+                <div className="h-3 w-1/2 bg-brand-surface animate-pulse" />
               </div>
             ))}
           </div>
-        </section>
+        ) : newArrivals.length === 0 ? (
+          <div className="border border-brand-border bg-brand-surface/50 p-12 text-center space-y-2">
+            <p className="font-display text-2xl">New season pieces arriving soon</p>
+            <p className="text-xs text-brand-muted max-w-md mx-auto">
+              Publish products in the Admin Studio and they will appear live here with color
+              swatches, quick-add sizing, and pricing.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+            {newArrivals.map((product) => (
+              <ProductCard key={product.id} product={product} />
+            ))}
+          </div>
+        )}
+      </section>
 
-        {/* Live Catalog Container */}
-        <section id="catalog" className="border-t border-brand-border bg-brand-surface/50">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-14 sm:py-20">
-            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 mb-8 sm:mb-10">
-              <div>
-                <p className="text-[11px] tracking-editorial uppercase text-brand-muted mb-1.5">
-                  Featured Pieces
-                </p>
-                <h2 className="font-display text-3xl sm:text-4xl">New Season Arrivals</h2>
-              </div>
-              <span className="text-xs text-brand-muted tabular-nums">
-                {featuredProducts.length} published items
-              </span>
+      {/* 4. The Atelier Editorial Split (Matches Mockup Page 2) */}
+      <section className="max-w-[1380px] mx-auto px-4 sm:px-6 pb-16 sm:pb-24">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-14 items-center">
+          <div className="lg:col-span-6">
+            <div className="aspect-[4/5] w-full bg-[#C7B9A5] relative overflow-hidden">
+              {storeConfig?.sections?.find((s) => s.type === "EDITORIAL_SPLIT")?.desktopImageUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={
+                    storeConfig.sections.find((s) => s.type === "EDITORIAL_SPLIT")
+                      ?.desktopImageUrl || ""
+                  }
+                  alt="The Atelier"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-full h-full flex items-end p-5">
+                  <span className="text-[10px] tracking-editorial uppercase text-brand-ink/70">
+                    LOOKBOOK 4:5 · ATELIER, {brandConfig.contact.city.toUpperCase()}
+                  </span>
+                </div>
+              )}
             </div>
+          </div>
 
-            {featuredProducts.length === 0 ? (
-              <div className="bg-brand-canvas border border-brand-border px-6 py-12 sm:p-12 text-center space-y-4">
-                <p className="text-[11px] tracking-editorial uppercase text-brand-muted">
-                  Ready for Merchandising
-                </p>
-                <h3 className="font-display text-2xl sm:text-3xl">
-                  Your Luxury Storefront Container is Live
-                </h3>
-                <p className="text-sm text-brand-muted max-w-lg mx-auto leading-relaxed">
-                  Products, colorways, lookbook photography, and pricing uploaded in the{" "}
-                  <strong className="font-medium text-brand-ink">Merchant Admin Studio</strong> will
-                  appear automatically across this web storefront and the mobile app.
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-                {featuredProducts.map((product) => {
-                  const firstColorway = product.colorways[0];
-                  const lowestPrice = firstColorway?.variants[0]?.priceMinor ?? 0;
-                  return (
-                    <article key={product.id} className="group space-y-2.5 sm:space-y-3">
-                      <div className="aspect-[3/4] w-full bg-brand-surface border border-brand-border overflow-hidden" />
-                      <div className="flex items-center gap-1.5 min-h-[16px]">
-                        {product.colorways.map((cw) => (
-                          <span
-                            key={cw.id}
-                            title={cw.name}
-                            className="w-3.5 h-3.5 rounded-full border border-brand-border shrink-0"
-                            style={{ backgroundColor: cw.hexCode }}
-                          />
-                        ))}
-                      </div>
-                      <div className="flex flex-col sm:flex-row sm:items-baseline justify-between gap-1">
-                        <h3 className="text-xs sm:text-sm font-medium line-clamp-1">
-                          {product.title}
-                        </h3>
-                        <span className="text-xs sm:text-sm text-brand-muted tabular-nums shrink-0">
-                          {formatMoney(lowestPrice, brandConfig.commerce.defaultCurrency)}
-                        </span>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
+          <div className="lg:col-span-6 space-y-5 max-w-lg">
+            <p className="text-[10px] tracking-editorial uppercase text-brand-muted">The Atelier</p>
+            <h2 className="font-display text-4xl sm:text-5xl leading-[1.08] font-normal">
+              Made in {brandConfig.contact.city}, finished by hand
+            </h2>
+            <p className="text-sm text-brand-muted leading-relaxed">
+              Each piece begins with tactile luxury textiles — adire, aso-oke, washed linen, and
+              tailored weaves — cut and finished in small runs to be worn for years.
+            </p>
+            <div className="pt-2">
+              <Link
+                href="/shop"
+                className="min-h-[46px] px-7 bg-brand-ink text-brand-onInk text-[11px] tracking-caps uppercase font-medium inline-flex items-center justify-center hover:opacity-90"
+              >
+                Discover the Story
+              </Link>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 5. Live Editorial Collections (3-col Tall Cards — Matches Mockup Page 3) */}
+      {collections.length > 0 && (
+        <section className="max-w-[1380px] mx-auto px-4 sm:px-6 pb-16 sm:pb-24">
+          <h2 className="font-display text-3xl sm:text-4xl font-normal mb-8">Collections</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-5">
+            {collections.slice(0, 3).map((col, idx) => (
+              <Link
+                key={col.id}
+                href={`/shop?search=${encodeURIComponent(col.title)}`}
+                className="group relative aspect-[3/4] overflow-hidden flex items-end p-6 text-white"
+                style={{
+                  backgroundColor: DEFAULT_COLLECTION_TONES[idx % DEFAULT_COLLECTION_TONES.length],
+                }}
+              >
+                {col.imageUrl && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={col.imageUrl}
+                    alt={col.title}
+                    loading="lazy"
+                    className="absolute inset-0 w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+                  />
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-black/65 via-black/15 to-transparent" />
+                <div className="relative z-10 space-y-1">
+                  <p className="text-[10px] tracking-editorial uppercase opacity-80 tabular-nums">
+                    {col.productCount} {col.productCount === 1 ? "Piece" : "Pieces"}
+                  </p>
+                  <h3 className="font-display text-2xl sm:text-3xl font-normal">{col.title}</h3>
+                </div>
+              </Link>
+            ))}
           </div>
         </section>
-      </main>
+      )}
 
-      {/* Minimal Luxury Footer */}
-      <footer className="border-t border-brand-border bg-brand-canvas">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-10 sm:py-12 flex flex-col md:flex-row items-start md:items-center justify-between gap-6 text-xs text-brand-muted">
-          <div className="space-y-1">
-            <p className="font-display text-lg tracking-[0.2em] uppercase text-brand-ink">
-              {brandName}
-            </p>
-            <p>
-              {brandConfig.contact.city}, {brandConfig.contact.country} ·{" "}
-              {brandConfig.contact.email}
+      {/* 6. Private Styling on WhatsApp Concierge Band (Matches Mockup Page 3) */}
+      <section className="max-w-[1380px] mx-auto px-4 sm:px-6">
+        <div className="bg-brand-surface border border-brand-border p-6 sm:p-10 lg:p-12 flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="space-y-2 max-w-xl">
+            <h2 className="font-display text-2xl sm:text-3xl font-normal">
+              Private styling, on WhatsApp
+            </h2>
+            <p className="text-xs sm:text-sm text-brand-muted leading-relaxed">
+              Sizing advice, fittings at our {brandConfig.contact.city} boutique, or a look put
+              together for an occasion — our stylists reply the same day.
             </p>
           </div>
-          <p>© {new Date().getFullYear()} {brandName}. All rights reserved.</p>
+          <a
+            href={`https://wa.me/${whatsappClean}`}
+            target="_blank"
+            rel="noreferrer"
+            className="min-h-[46px] px-7 bg-brand-ink text-brand-onInk text-[11px] tracking-caps uppercase font-medium inline-flex items-center justify-center gap-2 hover:opacity-90 shrink-0"
+          >
+            <MessageCircle className="w-4 h-4" />
+            Chat with a Stylist
+          </a>
         </div>
-      </footer>
-    </div>
+      </section>
+    </StorefrontChrome>
   );
 }

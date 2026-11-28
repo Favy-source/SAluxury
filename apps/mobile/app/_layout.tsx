@@ -4,6 +4,7 @@ import { Stack } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SafeAreaProvider } from "react-native-safe-area-context";
+import { MobileStoreProvider } from "@/lib/store";
 
 export default function RootLayout() {
   const [queryClient] = useState(
@@ -21,10 +22,16 @@ export default function RootLayout() {
   return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>
-        <StatusBar style="dark" />
-        <Stack screenOptions={{ headerShown: false }}>
-          <Stack.Screen name="(tabs)" />
-        </Stack>
+        <MobileStoreProvider>
+          <StatusBar style="dark" />
+          <Stack screenOptions={{ headerShown: false }}>
+            <Stack.Screen name="(tabs)" />
+            <Stack.Screen name="product/[slug]" />
+            <Stack.Screen name="search" />
+            <Stack.Screen name="admin/index" />
+            <Stack.Screen name="admin/new-product" />
+          </Stack>
+        </MobileStoreProvider>
       </QueryClientProvider>
     </SafeAreaProvider>
   );

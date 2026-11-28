@@ -10,28 +10,18 @@ function defaultStoreConfig() {
     brandName: brandConfig.name,
     tagline: brandConfig.tagline,
     logoUrl: null,
-    announcementText: "Complimentary Express Delivery in Lagos on Orders Over ₦150,000",
+    announcementText: "Complimentary Lagos Delivery Over ₦150,000 · Concierge on WhatsApp",
     whatsappNumber: brandConfig.contact.whatsappNumber,
     supportEmail: brandConfig.contact.email,
     defaultCurrency: brandConfig.commerce.defaultCurrency,
+    usdExchangeRate: 1600,
+    gbpExchangeRate: 2000,
+    usdEnabled: true,
+    gbpEnabled: true,
     freeShippingThresholdMinor: brandConfig.commerce.freeShippingThresholdMinor,
+    themePreset: brandConfig.theme.preset,
     accentHex: brandConfig.theme.palette.accent,
-    sections: [
-      {
-        id: "default-hero",
-        type: "HERO" as const,
-        eyebrow: "NEW SEASON EDITORIAL",
-        title: "Architectural Form. Effortless Luxury.",
-        subtitle:
-          "Configure your campaign imagery, headlines, and collections directly from the Merchant Admin Studio.",
-        ctaLabel: "Explore Collection",
-        ctaHref: "/shop",
-        desktopImageUrl: null,
-        mobileImageUrl: null,
-        sortOrder: 0,
-        isActive: true,
-      },
-    ],
+    sections: [],
   };
 }
 
@@ -41,17 +31,13 @@ export async function registerStorefrontRoutes(app: FastifyInstance) {
     {
       schema: {
         tags: ["Storefront CMS"],
-        summary: "Fetch active white-label store configuration and CMS homepage sections",
-        response: {
-          200: StoreConfigSchema,
-        },
+        summary: "Fetch active white-label store configuration and live CMS sections",
+        response: { 200: StoreConfigSchema },
       },
     },
     async () => {
       const db = getDb();
-      if (!db) {
-        return defaultStoreConfig();
-      }
+      if (!db) return defaultStoreConfig();
 
       try {
         const record = await db.storeConfig.findUnique({
@@ -64,9 +50,7 @@ export async function registerStorefrontRoutes(app: FastifyInstance) {
           },
         });
 
-        if (!record) {
-          return defaultStoreConfig();
-        }
+        if (!record) return defaultStoreConfig();
 
         return {
           storeSlug: record.storeSlug,
@@ -77,7 +61,12 @@ export async function registerStorefrontRoutes(app: FastifyInstance) {
           whatsappNumber: record.whatsappNumber,
           supportEmail: record.supportEmail,
           defaultCurrency: (record.defaultCurrency as "NGN" | "USD" | "GBP") ?? "NGN",
+          usdExchangeRate: record.usdExchangeRate,
+          gbpExchangeRate: record.gbpExchangeRate,
+          usdEnabled: record.usdEnabled,
+          gbpEnabled: record.gbpEnabled,
           freeShippingThresholdMinor: record.freeShippingThresholdMinor,
+          themePreset: record.themePreset,
           accentHex: record.accentHex,
           sections: record.sections.map((s) => ({
             id: s.id,
@@ -87,8 +76,13 @@ export async function registerStorefrontRoutes(app: FastifyInstance) {
             subtitle: s.subtitle,
             ctaLabel: s.ctaLabel,
             ctaHref: s.ctaHref,
+            secondaryCtaLabel: s.secondaryCtaLabel,
+            secondaryCtaHref: s.secondaryCtaHref,
+            textTheme: s.textTheme,
             desktopImageUrl: s.desktopImageUrl,
             mobileImageUrl: s.mobileImageUrl,
+            startsAt: s.startsAt ? s.startsAt.toISOString() : null,
+            endsAt: s.endsAt ? s.endsAt.toISOString() : null,
             sortOrder: s.sortOrder,
             isActive: s.isActive,
           })),
