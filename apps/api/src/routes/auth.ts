@@ -6,6 +6,7 @@ import {
   AuthUserSchema,
   BootstrapOwnerInputSchema,
   LoginInputSchema,
+  RegisterCustomerInputSchema,
 } from "@saluxury/types";
 import { getDb } from "../db";
 import { hashPassword, verifyPassword } from "../utils/password";
@@ -102,11 +103,81 @@ export async function registerAuthRoutes(app: FastifyInstance) {
   );
 
   app.post(
+    "/api/v1/auth/register",
+    {
+      schema: {
+        tags: ["Auth"],
+        summary: "Register a new customer account (Web & Mobile)",
+        body: RegisterCustomerInputSchema,
+        response: { 201: AuthResponseSchema, ...errorResponses },
+      },
+    },
+    async (request, reply) => {
+      const db = getDb();
+      if (!db) {
+        return reply.status(503).send({
+          message: "Cloud PostgreSQL DATABASE_URL is not configured.",
+        });
+      }
+
+      const body = RegisterCustomerInputSchema.parse(request.body);
+      const normalizedEmail = body.email.trim().toLowerCase();
+
+      const existing = await db.user.findUnique({
+        where: {
+          storeSlug_email: {
+            storeSlug: brandConfig.storeSlug,
+            email: normalizedEmail,
+          },
+        },
+      });
+
+      if (existing) {
+        return reply.status(409).send({
+          message: "An account with this email already exists. Please sign in.",
+        });
+      }
+
+      const user = await db.user.create({
+        data: {
+          storeSlug: brandConfig.storeSlug,
+          email: normalizedEmail,
+          passwordHash: hashPassword(body.password),
+          fullName: `${body.firstName.trim()} ${body.lastName.trim()}`.trim(),
+          phone: body.phone?.trim() || null,
+          role: "CUSTOMER",
+        },
+      });
+
+      const token = app.jwt.sign(
+        {
+          sub: user.id,
+          email: user.email,
+          role: user.role,
+          storeSlug: user.storeSlug,
+        },
+        { expiresIn: "30d" }
+      );
+
+      return reply.status(201).send({
+        token,
+        user: {
+          id: user.id,
+          email: user.email,
+          fullName: user.fullName,
+          phone: user.phone,
+          role: user.role,
+        },
+      });
+    }
+  );
+
+  app.post(
     "/api/v1/auth/login",
     {
       schema: {
         tags: ["Auth"],
-        summary: "Authenticate merchant or customer account",
+        summary: "Authenticate by email or WhatsApp phone number",
         body: LoginInputSchema,
         response: { 200: AuthResponseSchema, ...errorResponses },
       },
@@ -120,17 +191,17 @@ export async function registerAuthRoutes(app: FastifyInstance) {
       }
 
       const body = LoginInputSchema.parse(request.body);
-      const user = await db.user.findUnique({
+      const identifier = body.email.trim().toLowerCase();
+
+      const user = await db.user.findFirst({
         where: {
-          storeSlug_email: {
-            storeSlug: brandConfig.storeSlug,
-            email: body.email.toLowerCase(),
-          },
+          storeSlug: brandConfig.storeSlug,
+          OR: [{ email: identifier }, { phone: body.email.trim() }],
         },
       });
 
       if (!user || !verifyPassword(body.password, user.passwordHash)) {
-        return reply.status(401).send({ message: "Invalid email or password." });
+        return reply.status(401).send({ message: "Invalid email/phone or password." });
       }
 
       const token = app.jwt.sign(
@@ -140,7 +211,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
           role: user.role,
           storeSlug: user.storeSlug,
         },
-        { expiresIn: "7d" }
+        { expiresIn: user.role === "CUSTOMER" ? "30d" : "7d" }
       );
 
       return {

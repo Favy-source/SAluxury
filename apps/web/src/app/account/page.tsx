@@ -1,0 +1,399 @@
+"use client";
+
+import { useEffect, useState, type FormEvent } from "react";
+import Link from "next/link";
+import { Check, LogOut } from "lucide-react";
+import type { AuthUser } from "@saluxury/types";
+import { brandConfig } from "@saluxury/brand-config";
+import { createApiClient } from "@saluxury/api-client";
+
+const CUSTOMER_TOKEN_KEY = "saluxury_customer_token";
+
+function getCustomerApi() {
+  return createApiClient({
+    baseUrl: process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000",
+    getToken: () =>
+      typeof window !== "undefined" ? window.localStorage.getItem(CUSTOMER_TOKEN_KEY) : null,
+  });
+}
+
+export default function WebAccountPage() {
+  const [tab, setTab] = useState<"signin" | "register">("signin");
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [loadingUser, setLoadingUser] = useState(true);
+
+  // Sign In fields
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [keepSignedIn, setKeepSignedIn] = useState(true);
+
+  // Create Account fields
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  const [countryCode, setCountryCode] = useState("+234");
+  const [phoneLocal, setPhoneLocal] = useState("");
+  const [regEmail, setRegEmail] = useState("");
+  const [regPassword, setRegPassword] = useState("");
+
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    async function hydrate() {
+      const token =
+        typeof window !== "undefined" ? window.localStorage.getItem(CUSTOMER_TOKEN_KEY) : null;
+      if (!token) {
+        if (active) setLoadingUser(false);
+        return;
+      }
+      try {
+        const me = await getCustomerApi().getMe();
+        if (active) setUser(me);
+      } catch {
+        window.localStorage.removeItem(CUSTOMER_TOKEN_KEY);
+      } finally {
+        if (active) setLoadingUser(false);
+      }
+    }
+    void hydrate();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function handleSignIn(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    try {
+      const res = await getCustomerApi().login({ email: identifier.trim(), password });
+      window.localStorage.setItem(CUSTOMER_TOKEN_KEY, res.token);
+      setUser(res.user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Sign in failed.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleRegister(e: FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSubmitting(true);
+    try {
+      const fullPhone = phoneLocal.trim() ? `${countryCode}${phoneLocal.replace(/\s+/g, "")}` : undefined;
+      const res = await getCustomerApi().registerCustomer({
+        firstName: firstName.trim(),
+        lastName: lastName.trim(),
+        email: regEmail.trim(),
+        phone: fullPhone,
+        password: regPassword,
+      });
+      window.localStorage.setItem(CUSTOMER_TOKEN_KEY, res.token);
+      setUser(res.user);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Registration failed.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  function handleLogout() {
+    window.localStorage.removeItem(CUSTOMER_TOKEN_KEY);
+    setUser(null);
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col bg-brand-canvas text-brand-ink overflow-x-clip">
+      {/* Minimal Centered Header (Matches SA Luxury Mockups (3) Page 3, fixed h-16 = 0 CLS) */}
+      <header className="h-16 border-b border-brand-border flex items-center justify-center px-4">
+        <Link
+          href="/"
+          className="font-display text-xl sm:text-2xl tracking-[0.28em] uppercase font-medium"
+        >
+          {brandConfig.name}
+        </Link>
+      </header>
+
+      {loadingUser ? (
+        <div className="flex-1 grid grid-cols-1 lg:grid-cols-2">
+          <div className="bg-[#262320] min-h-[260px] lg:min-h-full" />
+          <div className="p-10 flex items-center justify-center">
+            <div className="w-full max-w-md h-80 bg-brand-surface animate-pulse" />
+          </div>
+        </div>
+      ) : user ? (
+        <main className="flex-1 max-w-4xl w-full mx-auto px-4 sm:px-6 py-12 space-y-8">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 border-b border-brand-border pb-6">
+            <div>
+              <p className="text-[11px] tracking-editorial uppercase text-brand-muted mb-1">
+                Member Profile
+              </p>
+              <h1 className="font-display text-4xl">Welcome, {user.fullName}</h1>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="min-h-[42px] px-4 border border-brand-border text-xs uppercase tracking-caps inline-flex items-center gap-2 hover:border-brand-ink self-start sm:self-auto"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Sign Out
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs">
+            <div className="border border-brand-border p-6 space-y-3">
+              <p className="text-[10px] tracking-editorial uppercase text-brand-muted">
+                Account Details
+              </p>
+              <p className="text-sm font-medium">{user.fullName}</p>
+              <p className="text-brand-muted">{user.email}</p>
+              {user.phone && <p className="text-brand-muted">{user.phone}</p>}
+            </div>
+
+            <div className="border border-brand-border p-6 space-y-3">
+              <p className="text-[10px] tracking-editorial uppercase text-brand-muted">
+                Quick Links
+              </p>
+              <div className="flex flex-col gap-2.5 pt-1">
+                <Link href="/shop" className="underline hover:opacity-75">
+                  Continue Shopping
+                </Link>
+                <Link href="/shop?saved=true" className="underline hover:opacity-75">
+                  View Saved Pieces
+                </Link>
+                {(user.role === "OWNER" || user.role === "STAFF") && (
+                  <a
+                    href="http://localhost:3001"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline font-medium"
+                  >
+                    Open Merchant Admin Studio
+                  </a>
+                )}
+              </div>
+            </div>
+          </div>
+        </main>
+      ) : (
+        /* 50/50 Editorial Split (Matches SA Luxury Mockups (3) Page 3) */
+        <main className="flex-1 grid grid-cols-1 lg:grid-cols-2">
+          {/* Left Dark Editorial Panel */}
+          <section className="relative bg-[#262320] text-white p-8 sm:p-12 lg:p-16 flex flex-col justify-between min-h-[280px] lg:min-h-[calc(100vh-4rem)]">
+            <p className="text-[10px] tracking-editorial uppercase text-white/60">
+              Account Artwork · Campaign Still
+            </p>
+
+            <div className="space-y-6 max-w-md pt-12">
+              <div className="space-y-2">
+                <p className="text-[10px] tracking-editorial uppercase text-white/70">Members</p>
+                <h1 className="font-display text-4xl sm:text-5xl font-normal leading-[1.06]">
+                  The atelier, a little closer
+                </h1>
+              </div>
+
+              <ul className="space-y-2.5 text-xs sm:text-sm text-white/85">
+                {[
+                  "Early access to new collections",
+                  "Restock alerts for your saved sizes",
+                  "Order tracking and faster checkout",
+                ].map((perk) => (
+                  <li key={perk} className="flex items-center gap-2.5">
+                    <Check className="w-4 h-4 text-white/75 shrink-0" strokeWidth={1.6} />
+                    <span>{perk}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </section>
+
+          {/* Right White Auth Form Panel */}
+          <section className="p-6 sm:p-12 lg:p-16 flex items-center justify-center">
+            <div className="w-full max-w-md space-y-7">
+              {/* Underlined Tabs: SIGN IN | CREATE ACCOUNT */}
+              <div className="grid grid-cols-2 border-b border-brand-border">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab("signin");
+                    setError(null);
+                  }}
+                  className={`pb-3 text-[11px] tracking-caps uppercase font-medium border-b-2 transition-colors ${
+                    tab === "signin"
+                      ? "border-brand-ink text-brand-ink"
+                      : "border-transparent text-brand-muted hover:text-brand-ink"
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab("register");
+                    setError(null);
+                  }}
+                  className={`pb-3 text-[11px] tracking-caps uppercase font-medium border-b-2 transition-colors ${
+                    tab === "register"
+                      ? "border-brand-ink text-brand-ink"
+                      : "border-transparent text-brand-muted hover:text-brand-ink"
+                  }`}
+                >
+                  Create Account
+                </button>
+              </div>
+
+              {error && (
+                <div className="border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-900">
+                  {error}
+                </div>
+              )}
+
+              {tab === "signin" ? (
+                <form onSubmit={handleSignIn} className="space-y-4">
+                  <h2 className="font-display text-3xl font-normal">Welcome back</h2>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs text-brand-muted">
+                      Email or WhatsApp number
+                    </label>
+                    <input
+                      required
+                      value={identifier}
+                      onChange={(e) => setIdentifier(e.target.value)}
+                      placeholder="you@example.com or +234..."
+                      className="w-full min-h-[46px] border border-brand-border px-3.5 text-sm focus:outline-none focus:border-brand-ink"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs text-brand-muted">Password</label>
+                    <input
+                      required
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      className="w-full min-h-[46px] border border-brand-border px-3.5 text-sm focus:outline-none focus:border-brand-ink"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between text-xs pt-1">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={keepSignedIn}
+                        onChange={(e) => setKeepSignedIn(e.target.checked)}
+                        className="w-4 h-4 accent-brand-ink"
+                      />
+                      <span>Keep me signed in</span>
+                    </label>
+                    <span className="underline text-brand-muted">Forgot password?</span>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="w-full min-h-[48px] bg-brand-ink text-brand-onInk text-[11px] tracking-caps uppercase font-medium hover:opacity-90 disabled:opacity-50"
+                  >
+                    {submitting ? "Signing in..." : "Sign In"}
+                  </button>
+
+                  <p className="text-center text-xs text-brand-muted pt-4">
+                    Just here to buy?{" "}
+                    <Link href="/shop" className="underline text-brand-ink">
+                      Continue as a guest
+                    </Link>
+                  </p>
+                </form>
+              ) : (
+                <form onSubmit={handleRegister} className="space-y-4">
+                  <div>
+                    <h2 className="font-display text-3xl font-normal">Create your account</h2>
+                    <p className="text-xs text-brand-muted mt-1">
+                      Track orders, save pieces and get restock alerts.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="space-y-1">
+                      <label className="block text-xs text-brand-muted">First name</label>
+                      <input
+                        required
+                        value={firstName}
+                        onChange={(e) => setFirstName(e.target.value)}
+                        className="w-full min-h-[44px] border border-brand-border px-3 text-sm focus:outline-none focus:border-brand-ink"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="block text-xs text-brand-muted">Last name</label>
+                      <input
+                        required
+                        value={lastName}
+                        onChange={(e) => setLastName(e.target.value)}
+                        className="w-full min-h-[44px] border border-brand-border px-3 text-sm focus:outline-none focus:border-brand-ink"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs text-brand-muted">WhatsApp number</label>
+                    <div className="flex gap-2">
+                      <select
+                        value={countryCode}
+                        onChange={(e) => setCountryCode(e.target.value)}
+                        className="w-28 min-h-[44px] border border-brand-border px-2.5 text-xs bg-brand-canvas"
+                      >
+                        <option value="+234">NG +234</option>
+                        <option value="+44">UK +44</option>
+                        <option value="+1">US +1</option>
+                      </select>
+                      <input
+                        value={phoneLocal}
+                        onChange={(e) => setPhoneLocal(e.target.value)}
+                        placeholder="801 234 5678"
+                        className="flex-1 min-h-[44px] border border-brand-border px-3 text-sm focus:outline-none focus:border-brand-ink"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs text-brand-muted">Email</label>
+                    <input
+                      required
+                      type="email"
+                      value={regEmail}
+                      onChange={(e) => setRegEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      className="w-full min-h-[44px] border border-brand-border px-3 text-sm focus:outline-none focus:border-brand-ink"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-xs text-brand-muted">Password</label>
+                    <input
+                      required
+                      minLength={8}
+                      type="password"
+                      value={regPassword}
+                      onChange={(e) => setRegPassword(e.target.value)}
+                      placeholder="At least 8 characters"
+                      className="w-full min-h-[44px] border border-brand-border px-3 text-sm focus:outline-none focus:border-brand-ink"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="w-full min-h-[48px] bg-brand-ink text-brand-onInk text-[11px] tracking-caps uppercase font-medium hover:opacity-90 disabled:opacity-50"
+                  >
+                    {submitting ? "Creating account..." : "Create Account"}
+                  </button>
+                </form>
+              )}
+            </div>
+          </section>
+        </main>
+      )}
+    </div>
+  );
+}

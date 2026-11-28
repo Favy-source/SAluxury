@@ -25,10 +25,19 @@ export const AuthStatusSchema = z.object({
 export type AuthStatus = z.infer<typeof AuthStatusSchema>;
 
 export const LoginInputSchema = z.object({
-  email: z.string().email(),
+  email: z.string().min(3),
   password: z.string().min(6),
 });
 export type LoginInput = z.infer<typeof LoginInputSchema>;
+
+export const RegisterCustomerInputSchema = z.object({
+  firstName: z.string().min(1),
+  lastName: z.string().min(1),
+  email: z.string().email(),
+  phone: z.string().optional(),
+  password: z.string().min(8),
+});
+export type RegisterCustomerInput = z.infer<typeof RegisterCustomerInputSchema>;
 
 export const BootstrapOwnerInputSchema = z.object({
   fullName: z.string().min(2),

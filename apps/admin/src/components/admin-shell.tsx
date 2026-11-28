@@ -63,12 +63,24 @@ function AuthGate() {
   }
 
   return (
-    <div className="min-h-screen bg-brand-surface flex items-center justify-center p-4 sm:p-6">
-      <div className="w-full max-w-md bg-brand-canvas border border-brand-border p-6 sm:p-10 space-y-6">
-        <div className="space-y-1.5 text-center">
-          <p className="font-display text-3xl tracking-[0.22em] uppercase">{brandConfig.name}</p>
-          <p className="text-[11px] tracking-editorial uppercase text-brand-muted">
-            {isBootstrapMode ? "Create Store Owner Account" : "Admin Studio"}
+    <div className="min-h-screen bg-brand-surface flex flex-col items-center justify-center p-4 sm:p-6">
+      {/* Centered Wordmark Above Card (Matches SA Luxury Mockups (3) Page 4) */}
+      <div className="text-center mb-7">
+        <p className="font-display text-2xl sm:text-3xl tracking-[0.26em] uppercase text-brand-ink">
+          {brandConfig.name}
+        </p>
+        <p className="text-xs text-brand-muted mt-1">Admin Studio</p>
+      </div>
+
+      <div className="w-full max-w-md bg-brand-canvas border border-brand-border p-6 sm:p-9 space-y-5">
+        <div className="space-y-1">
+          <h1 className="text-xl font-medium text-brand-ink">
+            {isBootstrapMode ? "Create store owner account" : "Sign in"}
+          </h1>
+          <p className="text-xs text-brand-muted">
+            {isBootstrapMode
+              ? "First-time setup for the owner of this store."
+              : "For owners and staff of this store."}
           </p>
         </div>
 
@@ -90,9 +102,7 @@ function AuthGate() {
         <form onSubmit={handleSubmit} className="space-y-4">
           {isBootstrapMode && (
             <div className="space-y-1.5">
-              <label className="block text-[11px] uppercase tracking-caps text-brand-muted">
-                Full Name
-              </label>
+              <label className="block text-xs text-brand-ink">Full name</label>
               <input
                 type="text"
                 required
@@ -105,9 +115,7 @@ function AuthGate() {
           )}
 
           <div className="space-y-1.5">
-            <label className="block text-[11px] uppercase tracking-caps text-brand-muted">
-              Email Address
-            </label>
+            <label className="block text-xs text-brand-ink">Work email</label>
             <input
               type="email"
               required
@@ -119,16 +127,14 @@ function AuthGate() {
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-[11px] uppercase tracking-caps text-brand-muted">
-              Password
-            </label>
+            <label className="block text-xs text-brand-ink">Password</label>
             <input
               type="password"
               required
               minLength={isBootstrapMode ? 8 : 6}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder={isBootstrapMode ? "Minimum 8 characters" : "Enter your password"}
+              placeholder={isBootstrapMode ? "Minimum 8 characters" : ""}
               className="w-full min-h-[44px] border border-brand-border px-3.5 py-2.5 text-sm bg-brand-canvas focus:outline-none focus:border-brand-ink"
             />
           </div>
@@ -136,16 +142,26 @@ function AuthGate() {
           <button
             type="submit"
             disabled={submitting}
-            className="w-full min-h-[48px] bg-brand-ink text-brand-onInk text-xs uppercase tracking-caps font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
+            className="w-full min-h-[46px] bg-brand-ink text-brand-onInk text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
           >
-            {submitting
-              ? "Please wait..."
-              : isBootstrapMode
-                ? "Create Owner Account & Enter Studio"
-                : "Sign In to Admin Studio"}
+            {submitting ? "Please wait..." : isBootstrapMode ? "Create Owner & Continue" : "Continue"}
           </button>
         </form>
+
+        {!isBootstrapMode && (
+          <div className="flex items-center justify-between pt-2 text-xs text-brand-muted">
+            <span className="underline">Forgot password?</span>
+            <span className="underline">I have an invitation</span>
+          </div>
+        )}
       </div>
+
+      <p className="text-xs text-brand-muted mt-6">
+        Customer?{" "}
+        <a href="http://localhost:3000/account" className="underline text-brand-ink">
+          Sign in to the store instead
+        </a>
+      </p>
     </div>
   );
 }

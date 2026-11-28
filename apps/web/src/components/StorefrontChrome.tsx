@@ -121,7 +121,7 @@ export function StorefrontChrome({ children }: { children: ReactNode }) {
               <Search className="w-[18px] h-[18px]" strokeWidth={1.6} />
             </button>
             <Link
-              href="/shop"
+              href="/account"
               aria-label="Account"
               className="hidden sm:inline-flex min-w-[40px] min-h-[40px] items-center justify-center text-brand-ink/80 hover:text-brand-ink"
             >

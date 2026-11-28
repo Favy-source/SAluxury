@@ -13,6 +13,7 @@ import type {
   Product,
   ProductListResponse,
   PromoCode,
+  RegisterCustomerInput,
   ShippingZone,
   StoreConfig,
   StorefrontSection,
@@ -136,6 +137,11 @@ export function createApiClient(config: ApiClientConfig) {
       }),
     login: (input: LoginInput) =>
       request<AuthResponse>("/api/v1/auth/login", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    registerCustomer: (input: RegisterCustomerInput) =>
+      request<AuthResponse>("/api/v1/auth/register", {
         method: "POST",
         body: JSON.stringify(input),
       }),
