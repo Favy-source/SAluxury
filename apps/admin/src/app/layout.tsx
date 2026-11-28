@@ -39,8 +39,13 @@ export default function AdminRootLayout({ children }: { children: ReactNode }) {
   } as CSSProperties;
 
   return (
-    <html lang="en" className={`${displayFont.variable} ${sansFont.variable}`} style={themeVars}>
-      <body className="font-sans bg-brand-surface text-brand-ink">
+    <html
+      lang="en"
+      suppressHydrationWarning
+      className={`${displayFont.variable} ${sansFont.variable}`}
+      style={themeVars}
+    >
+      <body suppressHydrationWarning className="font-sans bg-brand-surface text-brand-ink">
         <Providers>{children}</Providers>
       </body>
     </html>

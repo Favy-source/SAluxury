@@ -21,7 +21,11 @@ const config: ExpoConfig = {
       backgroundColor: brandConfig.theme.palette.canvas,
     },
   },
-  plugins: ["expo-router"],
+  web: {
+    bundler: "metro",
+    output: "single",
+  },
+  plugins: ["expo-router", "expo-status-bar"],
   experiments: {
     typedRoutes: true,
   },

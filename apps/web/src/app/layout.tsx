@@ -39,8 +39,16 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   } as CSSProperties;
 
   return (
-    <html lang="en" className={`${displayFont.variable} ${sansFont.variable}`} style={themeVars}>
-      <body className="font-sans bg-brand-canvas text-brand-ink selection:bg-brand-ink selection:text-brand-onInk">
+    <html
+      lang="en"
+      suppressHydrationWarning
+      className={`${displayFont.variable} ${sansFont.variable}`}
+      style={themeVars}
+    >
+      <body
+        suppressHydrationWarning
+        className="font-sans bg-brand-canvas text-brand-ink selection:bg-brand-ink selection:text-brand-onInk"
+      >
         <Providers>{children}</Providers>
       </body>
     </html>

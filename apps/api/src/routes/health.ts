@@ -4,6 +4,13 @@ import { HealthResponseSchema } from "@saluxury/types";
 import { checkDbStatus } from "../db";
 
 export async function registerHealthRoutes(app: FastifyInstance) {
+  app.get("/", async () => ({
+    service: `${brandConfig.name} Commerce API`,
+    status: "ok",
+    docs: "/docs",
+    health: "/health",
+  }));
+
   app.get(
     "/health",
     {
