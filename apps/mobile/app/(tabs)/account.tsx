@@ -18,6 +18,38 @@ export default function MobileAccountScreen() {
       </View>
 
       <ScrollView className="flex-1 px-5 py-6">
+        {/* Customer Sign In / Onboarding Card */}
+        <View className="bg-brand-canvas border border-brand-border p-5 mb-5">
+          <Text className="text-[10px] tracking-editorial uppercase text-brand-muted mb-1">
+            Members
+          </Text>
+          <Text className="text-xl font-light text-brand-ink mb-2">
+            {adminUser ? `Signed in as ${adminUser.fullName}` : "The atelier, a little closer"}
+          </Text>
+          {!adminUser ? (
+            <View className="flex-row gap-3 pt-2">
+              <Pressable
+                onPress={() => router.push("/auth/login")}
+                className="flex-1 bg-brand-ink py-3.5 items-center"
+              >
+                <Text className="text-[11px] uppercase tracking-caps text-white font-medium">
+                  Sign In
+                </Text>
+              </Pressable>
+              <Pressable
+                onPress={() => router.push("/onboarding")}
+                className="flex-1 border border-brand-ink py-3.5 items-center"
+              >
+                <Text className="text-[11px] uppercase tracking-caps text-brand-ink font-medium">
+                  Create Account
+                </Text>
+              </Pressable>
+            </View>
+          ) : (
+            <Text className="text-xs text-brand-muted">{adminUser.email}</Text>
+          )}
+        </View>
+
         {/* Customer Care Card */}
         <View className="bg-brand-surface border border-brand-border p-5 mb-6">
           <Text className="text-[10px] tracking-editorial uppercase text-brand-muted mb-1">

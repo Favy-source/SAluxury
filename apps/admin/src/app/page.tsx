@@ -201,6 +201,7 @@ function OverviewContent() {
             <h2 className="text-sm font-medium">Quick actions</h2>
             <div className="space-y-2">
               {[
+                { label: "Run 6-step store setup wizard", href: "/setup" },
                 { label: "Change homepage banner", href: "/cms" },
                 { label: "Create promo code", href: "/promos" },
                 { label: "Edit delivery fees", href: "/shipping" },

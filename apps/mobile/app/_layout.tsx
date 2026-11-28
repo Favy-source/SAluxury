@@ -26,6 +26,9 @@ export default function RootLayout() {
           <StatusBar style="dark" />
           <Stack screenOptions={{ headerShown: false }}>
             <Stack.Screen name="(tabs)" />
+            <Stack.Screen name="onboarding" />
+            <Stack.Screen name="auth/register" />
+            <Stack.Screen name="auth/login" />
             <Stack.Screen name="product/[slug]" />
             <Stack.Screen name="search" />
             <Stack.Screen name="admin/index" />
