@@ -3,8 +3,9 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 // =============================================================================
@@ -26,7 +27,10 @@ model StoreConfig {
   defaultCurrency            String   @default("NGN")
   usdExchangeRate            Float    @default(1600)
   gbpExchangeRate            Float    @default(2000)
+  usdEnabled                 Boolean  @default(true)
+  gbpEnabled                 Boolean  @default(true)
   freeShippingThresholdMinor Int      @default(15000000) // ₦150,000 in kobo
+  themePreset                String   @default("monochrome-luxury")
   accentHex                  String?
   createdAt                  DateTime @default(now())
   updatedAt                  DateTime @updatedAt
@@ -50,11 +54,16 @@ model StorefrontSection {
   eyebrow         String?
   title           String
   subtitle        String?
-  ctaLabel        String?
-  ctaHref         String?
-  desktopImageUrl String?
-  mobileImageUrl  String?
-  sortOrder       Int                   @default(0)
+  ctaLabel          String?
+  ctaHref           String?
+  secondaryCtaLabel String?
+  secondaryCtaHref  String?
+  textTheme         String                @default("light")
+  desktopImageUrl   String?
+  mobileImageUrl    String?
+  startsAt          DateTime?
+  endsAt            DateTime?
+  sortOrder         Int                   @default(0)
   isActive        Boolean               @default(true)
   createdAt       DateTime              @default(now())
   updatedAt       DateTime              @updatedAt
@@ -114,10 +123,13 @@ model Product {
   slug          String
   title         String
   subtitle      String?
-  description   String
-  fabricAndCare String?
-  fitAndSizing  String?
-  status        ProductStatus       @default(DRAFT)
+  description     String
+  fabricType      String?             // e.g. "Adire cotton", "Aso-oke", "Washed linen", "Silk"
+  fabricAndCare   String?
+  fitAndSizing    String?
+  badge           String?             // e.g. "NEW", "ATELIER", "SALE"
+  metaDescription String?
+  status          ProductStatus       @default(DRAFT)
   featured      Boolean             @default(false)
   categoryId    String?
   category      Category?           @relation(fields: [categoryId], references: [id], onDelete: SetNull)
@@ -328,6 +340,7 @@ model Order {
   customerEmail     String
   customerName      String
   customerPhone     String
+  whatsappUpdates   Boolean     @default(true)
   shippingAddress   Json
   shippingZoneName  String
   currency          String      @default("NGN")
