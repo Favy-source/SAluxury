@@ -19,7 +19,16 @@ export const env = {
     .split(",")
     .map((origin) => origin.trim())
     .filter(Boolean),
-  storageDriver: (process.env.STORAGE_DRIVER === "r2" ? "r2" : "local") as "local" | "r2",
+  storageDriver: (process.env.STORAGE_DRIVER === "r2"
+    ? "r2"
+    : process.env.STORAGE_DRIVER === "supabase"
+      ? "supabase"
+      : "local") as "local" | "r2" | "supabase",
+  supabase: {
+    url: (process.env.SUPABASE_URL?.trim() || "").replace(/\/$/, ""),
+    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || "",
+    bucketName: process.env.SUPABASE_STORAGE_BUCKET?.trim() || "saluxury-media",
+  },
   r2: {
     accountId: process.env.R2_ACCOUNT_ID?.trim() || "",
     accessKeyId: process.env.R2_ACCESS_KEY_ID?.trim() || "",
@@ -28,4 +37,8 @@ export const env = {
     publicUrl: (process.env.R2_PUBLIC_URL?.trim() || "").replace(/\/$/, ""),
   },
   uploadsDir: path.resolve(__dirname, "../uploads"),
+  paystackSecretKey: process.env.PAYSTACK_SECRET_KEY?.trim() || "",
+  paystackPublicKey: process.env.PAYSTACK_PUBLIC_KEY?.trim() || "",
+  stripeSecretKey: process.env.STRIPE_SECRET_KEY?.trim() || "",
+  stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET?.trim() || "",
 };

@@ -70,6 +70,22 @@ export function useProductBySlug(client: SaluxuryApiClient, slug: string) {
   });
 }
 
+export function useShippingZones(client: SaluxuryApiClient) {
+  return useQuery({
+    queryKey: queryKeys.shippingZones,
+    queryFn: () => client.getShippingZones(),
+    staleTime: 60_000,
+  });
+}
+
+export function useOrderByNumber(client: SaluxuryApiClient, orderNumber: string) {
+  return useQuery({
+    queryKey: ["orders", orderNumber] as const,
+    queryFn: () => client.getOrderByNumber(orderNumber),
+    enabled: Boolean(orderNumber),
+  });
+}
+
 export function useAdminOverview(client: SaluxuryApiClient, enabled = true) {
   return useQuery({
     queryKey: queryKeys.adminOverview,

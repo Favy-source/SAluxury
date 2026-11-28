@@ -6,9 +6,12 @@ import type {
   AuthUser,
   BootstrapOwnerInput,
   Category,
+  CheckoutInitializeInput,
+  CheckoutInitializeResponse,
   Collection,
   HealthResponse,
   LoginInput,
+  OrderDetail,
   OrderStatus,
   Product,
   ProductListResponse,
@@ -25,6 +28,8 @@ import type {
   UpsertPromoCodeInput,
   UpsertShippingZoneInput,
   UpsertStorefrontSectionInput,
+  ValidatePromoInput,
+  ValidatePromoResponse,
 } from "@saluxury/types";
 
 export interface ApiClientConfig {
@@ -127,6 +132,26 @@ export function createApiClient(config: ApiClientConfig) {
       return request<ProductListResponse>(`/api/v1/catalog/products${query}`);
     },
     getProductBySlug: (slug: string) => request<Product>(`/api/v1/catalog/products/${slug}`),
+
+    // Checkout & Live Orders
+    validatePromo: (input: ValidatePromoInput) =>
+      request<ValidatePromoResponse>("/api/v1/checkout/validate-promo", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    initializeCheckout: (input: CheckoutInitializeInput) =>
+      request<CheckoutInitializeResponse>("/api/v1/checkout/initialize", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    verifyPayment: (input: { reference: string; provider: "paystack" | "stripe" }) =>
+      request<OrderDetail>("/api/v1/checkout/verify", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    getOrderByNumber: (orderNumber: string) =>
+      request<OrderDetail>(`/api/v1/orders/${encodeURIComponent(orderNumber)}`),
+    getMyOrders: () => request<{ items: OrderDetail[] }>("/api/v1/customer/orders"),
 
     // Auth
     getAuthStatus: () => request<AuthStatus>("/api/v1/auth/status"),

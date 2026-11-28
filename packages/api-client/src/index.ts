@@ -8,6 +8,8 @@ export {
   useCollections,
   useProducts,
   useProductBySlug,
+  useShippingZones,
+  useOrderByNumber,
   useAdminOverview,
   useAdminCategories,
   useAdminCollections,

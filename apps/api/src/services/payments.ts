@@ -1,0 +1,154 @@
+import crypto from "node:crypto";
+import { env } from "../env";
+
+export interface PaymentInitResult {
+  authorizationUrl: string;
+  reference: string;
+}
+
+export async function initializePaystackPayment(params: {
+  email: string;
+  amountMinorNgn: number;
+  reference: string;
+  callbackUrl: string;
+  metadata?: Record<string, unknown>;
+}): Promise<PaymentInitResult> {
+  if (!env.paystackSecretKey) {
+    throw new Error(
+      "Paystack is not configured yet. Add PAYSTACK_SECRET_KEY to .env to accept live/test NGN payments."
+    );
+  }
+
+  const res = await fetch("https://api.paystack.co/transaction/initialize", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${env.paystackSecretKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      email: params.email,
+      amount: params.amountMinorNgn,
+      currency: "NGN",
+      reference: params.reference,
+      callback_url: params.callbackUrl,
+      metadata: params.metadata,
+    }),
+  });
+
+  const json = (await res.json()) as {
+    status: boolean;
+    message?: string;
+    data?: { authorization_url: string; reference: string };
+  };
+
+  if (!res.ok || !json.status || !json.data?.authorization_url) {
+    throw new Error(json.message || "Paystack initialization failed.");
+  }
+
+  return {
+    authorizationUrl: json.data.authorization_url,
+    reference: json.data.reference,
+  };
+}
+
+export async function verifyPaystackTransaction(reference: string): Promise<{
+  paid: boolean;
+  amountMinor: number;
+}> {
+  if (!env.paystackSecretKey) {
+    throw new Error("PAYSTACK_SECRET_KEY is not configured in .env.");
+  }
+
+  const res = await fetch(
+    `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+    {
+      headers: {
+        Authorization: `Bearer ${env.paystackSecretKey}`,
+      },
+    }
+  );
+
+  const json = (await res.json()) as {
+    status: boolean;
+    data?: { status: string; amount: number };
+  };
+
+  return {
+    paid: Boolean(res.ok && json.status && json.data?.status === "success"),
+    amountMinor: json.data?.amount ?? 0,
+  };
+}
+
+export function verifyPaystackWebhookSignature(rawBody: string, signature: string): boolean {
+  if (!env.paystackSecretKey || !signature) return false;
+  const computed = crypto
+    .createHmac("sha512", env.paystackSecretKey)
+    .update(rawBody)
+    .digest("hex");
+  return crypto.timingSafeEqual(Buffer.from(computed), Buffer.from(signature));
+}
+
+export async function initializeStripeCheckout(params: {
+  email: string;
+  currency: "USD" | "GBP";
+  amountMinor: number;
+  orderNumber: string;
+  successUrl: string;
+  cancelUrl: string;
+}): Promise<PaymentInitResult> {
+  if (!env.stripeSecretKey) {
+    throw new Error(
+      "Stripe is not configured yet. Add STRIPE_SECRET_KEY to .env to accept international USD/GBP cards."
+    );
+  }
+
+  const form = new URLSearchParams();
+  form.set("mode", "payment");
+  form.set("customer_email", params.email);
+  form.set("success_url", params.successUrl);
+  form.set("cancel_url", params.cancelUrl);
+  form.set("client_reference_id", params.orderNumber);
+  form.set("line_items[0][price_data][currency]", params.currency.toLowerCase());
+  form.set("line_items[0][price_data][unit_amount]", String(params.amountMinor));
+  form.set("line_items[0][price_data][product_data][name]", `Order ${params.orderNumber}`);
+  form.set("line_items[0][quantity]", "1");
+
+  const res = await fetch("https://api.stripe.com/v1/checkout/sessions", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${env.stripeSecretKey}`,
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: form.toString(),
+  });
+
+  const json = (await res.json()) as {
+    id?: string;
+    url?: string;
+    error?: { message?: string };
+  };
+
+  if (!res.ok || !json.id || !json.url) {
+    throw new Error(json.error?.message || "Stripe checkout initialization failed.");
+  }
+
+  return {
+    authorizationUrl: json.url,
+    reference: json.id,
+  };
+}
+
+export async function verifyStripeSession(sessionId: string): Promise<{ paid: boolean }> {
+  if (!env.stripeSecretKey) {
+    throw new Error("STRIPE_SECRET_KEY is not configured in .env.");
+  }
+
+  const res = await fetch(
+    `https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`,
+    {
+      headers: { Authorization: `Bearer ${env.stripeSecretKey}` },
+    }
+  );
+  const json = (await res.json()) as { payment_status?: string };
+  return { paid: Boolean(res.ok && json.payment_status === "paid") };
+}

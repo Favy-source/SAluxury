@@ -185,7 +185,7 @@ export type UpsertPromoCodeInput = z.infer<typeof UpsertPromoCodeInputSchema>;
 export const UploadMediaResponseSchema = z.object({
   url: z.string(),
   filename: z.string(),
-  driver: z.enum(["local", "r2"]),
+  driver: z.enum(["local", "r2", "supabase"]),
 });
 export type UploadMediaResponse = z.infer<typeof UploadMediaResponseSchema>;
 

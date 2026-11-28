@@ -3,8 +3,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { Check, LogOut } from "lucide-react";
-import type { AuthUser } from "@saluxury/types";
-import { brandConfig } from "@saluxury/brand-config";
+import type { AuthUser, OrderDetail } from "@saluxury/types";
+import { brandConfig, formatMoney } from "@saluxury/brand-config";
 import { createApiClient } from "@saluxury/api-client";
 
 const CUSTOMER_TOKEN_KEY = "saluxury_customer_token";
@@ -20,6 +20,7 @@ function getCustomerApi() {
 export default function WebAccountPage() {
   const [tab, setTab] = useState<"signin" | "register">("signin");
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [orders, setOrders] = useState<OrderDetail[]>([]);
   const [loadingUser, setLoadingUser] = useState(true);
 
   // Sign In fields
@@ -48,8 +49,11 @@ export default function WebAccountPage() {
         return;
       }
       try {
-        const me = await getCustomerApi().getMe();
+        const api = getCustomerApi();
+        const me = await api.getMe();
         if (active) setUser(me);
+        const myOrders = await api.getMyOrders().catch(() => ({ items: [] }));
+        if (active) setOrders(myOrders.items);
       } catch {
         window.localStorage.removeItem(CUSTOMER_TOKEN_KEY);
       } finally {
@@ -175,6 +179,44 @@ export default function WebAccountPage() {
               </div>
             </div>
           </div>
+
+          {/* Live Customer Order History */}
+          <section className="border border-brand-border p-6 space-y-4">
+            <p className="text-[10px] tracking-editorial uppercase text-brand-muted">
+              Your Orders ({orders.length})
+            </p>
+            {orders.length === 0 ? (
+              <p className="text-xs text-brand-muted">
+                You haven&apos;t placed an order yet. Completed orders will appear here with live
+                delivery tracking.
+              </p>
+            ) : (
+              <div className="divide-y divide-brand-border text-xs">
+                {orders.map((order) => (
+                  <Link
+                    key={order.id}
+                    href={`/order/${order.orderNumber}`}
+                    className="py-3.5 flex flex-wrap items-center justify-between gap-3 hover:opacity-75"
+                  >
+                    <div>
+                      <p className="font-mono font-medium">{order.orderNumber}</p>
+                      <p className="text-brand-muted">
+                        {order.items.length} item(s) · {order.shippingZoneName}
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="font-medium tabular-nums">
+                        {formatMoney(order.totalMinor, brandConfig.commerce.defaultCurrency)}
+                      </p>
+                      <p className="text-[11px] uppercase tracking-caps text-brand-muted">
+                        {order.status.replace(/_/g, " ")}
+                      </p>
+                    </div>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </section>
         </main>
       ) : (
         /* 50/50 Editorial Split (Matches SA Luxury Mockups (3) Page 3) */

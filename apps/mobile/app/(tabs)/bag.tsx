@@ -115,9 +115,12 @@ export default function MobileBagScreen() {
                 {formatMoney(bagSubtotalMinor, brandConfig.commerce.defaultCurrency)}
               </Text>
             </View>
-            <Pressable className="bg-brand-ink py-4 items-center">
+            <Pressable
+              onPress={() => router.push("/checkout")}
+              className="bg-brand-ink py-4 items-center"
+            >
               <Text className="text-xs uppercase tracking-caps text-white font-medium">
-                Checkout (Phase 4 Paystack &amp; Stripe)
+                Proceed to Checkout
               </Text>
             </Pressable>
           </View>

@@ -18,6 +18,7 @@ import { registerAuthRoutes } from "./routes/auth";
 import { registerStorefrontRoutes } from "./routes/storefront";
 import { registerCatalogRoutes } from "./routes/catalog";
 import { registerAdminRoutes } from "./routes/admin";
+import { registerCheckoutRoutes } from "./routes/checkout";
 
 export async function buildServer() {
   const app = Fastify({
@@ -71,6 +72,7 @@ export async function buildServer() {
   await registerAuthRoutes(app);
   await registerStorefrontRoutes(app);
   await registerCatalogRoutes(app);
+  await registerCheckoutRoutes(app);
   await registerAdminRoutes(app);
 
   return app;
