@@ -8,9 +8,7 @@ const config: ExpoConfig = {
   orientation: "portrait",
   scheme: brandConfig.mobile.scheme,
   userInterfaceStyle: "light",
-  splash: {
-    backgroundColor: brandConfig.theme.palette.canvas,
-  },
+  backgroundColor: brandConfig.theme.palette.canvas,
   ios: {
     supportsTablet: true,
     bundleIdentifier: brandConfig.mobile.iosBundleIdentifier,

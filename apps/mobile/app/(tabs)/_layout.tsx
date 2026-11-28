@@ -32,7 +32,11 @@ export default function TabsLayout() {
         options={{
           title: "Home",
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="home-outline" size={size - 2} color={color} />
+            <Ionicons
+              name="home-outline"
+              size={size - 2}
+              color={typeof color === "string" ? color : colors.ink}
+            />
           ),
         }}
       />
@@ -41,7 +45,11 @@ export default function TabsLayout() {
         options={{
           title: "Shop",
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="grid-outline" size={size - 2} color={color} />
+            <Ionicons
+              name="grid-outline"
+              size={size - 2}
+              color={typeof color === "string" ? color : colors.ink}
+            />
           ),
         }}
       />
@@ -50,7 +58,11 @@ export default function TabsLayout() {
         options={{
           title: "Saved",
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="heart-outline" size={size - 2} color={color} />
+            <Ionicons
+              name="heart-outline"
+              size={size - 2}
+              color={typeof color === "string" ? color : colors.ink}
+            />
           ),
         }}
       />
@@ -65,7 +77,11 @@ export default function TabsLayout() {
             fontSize: 10,
           },
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="bag-outline" size={size - 2} color={color} />
+            <Ionicons
+              name="bag-outline"
+              size={size - 2}
+              color={typeof color === "string" ? color : colors.ink}
+            />
           ),
         }}
       />
@@ -74,7 +90,11 @@ export default function TabsLayout() {
         options={{
           title: "Account",
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="person-outline" size={size - 2} color={color} />
+            <Ionicons
+              name="person-outline"
+              size={size - 2}
+              color={typeof color === "string" ? color : colors.ink}
+            />
           ),
         }}
       />
