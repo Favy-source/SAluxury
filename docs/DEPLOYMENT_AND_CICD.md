@@ -62,10 +62,12 @@ Open your local `.env` (and add the same values to **Render** & **GitHub Secrets
   - `turbo run typecheck` across all 8 workspace packages
   - `pnpm test` (Fastify API + OpenAPI + RBAC integration tests)
   - Full production builds for `apps/api`, `apps/web`, and `apps/admin`
-- **`deploy.yml`** runs automatically on every push to `main`:
-  - Syncs `schema.prisma` to Supabase (`prisma db push`) if `DATABASE_URL` + `DIRECT_URL` secrets are set
+- **`deploy.yml`** runs **only after `ci.yml` passes** on `main` (via `workflow_run` with `conclusion == 'success'`, deploying the exact tested SHA, with `autoDeploy: false` in `render.yaml` so untested commits never ship and Render never double-deploys):
+  - Runs `prisma migrate deploy` once `apps/api/prisma/migrations` is baselined (falls back to `prisma db push --skip-generate` during initial pre-launch setup)
   - Triggers your Render API redeploy via `RENDER_DEPLOY_HOOK_URL`
   - Supports one-click **Expo EAS Mobile builds** from GitHub Actions → **Run workflow → `build_mobile: true`** (requires `EXPO_TOKEN` secret)
+
+> **Before real customer data arrives:** Switch from `db push` to versioned SQL migrations by running `pnpm --filter @saluxury/api exec prisma migrate dev --name init` locally and committing `apps/api/prisma/migrations/`. Once committed, `deploy.yml` automatically switches to `prisma migrate deploy`.
 
 ### GitHub Repository Secrets to Add (`Settings → Secrets and variables → Actions`)
 | Secret | Required For |

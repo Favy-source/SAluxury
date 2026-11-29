@@ -4,7 +4,9 @@ permissions:
   contents: read
 
 on:
-  push:
+  workflow_run:
+    workflows: ["CI — Typecheck, Test & Production Build"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
     inputs:
@@ -13,14 +15,25 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
 jobs:
   deploy-backend:
     name: Sync Supabase Schema & Trigger API Deploy
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main'
+    if: >
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main') ||
+      github.event_name == 'workflow_dispatch'
     steps:
-      - name: Checkout repository
+      - name: Checkout CI-verified commit
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -36,15 +49,22 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Sync Prisma schema to Supabase PostgreSQL
+      - name: Apply Prisma schema updates to Supabase PostgreSQL
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           DIRECT_URL: ${{ secrets.DIRECT_URL }}
         run: |
-          if [ -n "$DATABASE_URL" ] && [ -n "$DIRECT_URL" ]; then
-            pnpm --filter @saluxury/api exec prisma db push --skip-generate
+          if [ -z "$DATABASE_URL" ] || [ -z "$DIRECT_URL" ]; then
+            echo "Skipping Prisma schema sync (DATABASE_URL / DIRECT_URL secrets not configured yet)."
+            exit 0
+          fi
+          if [ -d "apps/api/prisma/migrations" ] && [ -n "$(ls -A apps/api/prisma/migrations 2>/dev/null)" ]; then
+            echo "Applying versioned Prisma migrations via prisma migrate deploy..."
+            pnpm --filter @saluxury/api exec prisma migrate deploy
           else
-            echo "Skipping Prisma db push (DATABASE_URL / DIRECT_URL secrets not configured yet)."
+            echo "No prisma/migrations directory yet; running prisma db push --skip-generate."
+            echo "Tip: baseline versioned migrations with 'prisma migrate dev --name init' before production data."
+            pnpm --filter @saluxury/api exec prisma db push --skip-generate
           fi
 
       - name: Trigger Render API Deploy Hook
@@ -88,7 +108,7 @@ jobs:
       - name: Setup Expo & EAS CLI
         uses: expo/expo-github-action@v8
         with:
-          eas-version: latest
+          eas-version: "27.11.0"
           token: ${{ secrets.EXPO_TOKEN }}
 
       - name: Install dependencies

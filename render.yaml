@@ -6,6 +6,7 @@ services:
     dockerContext: .
     region: frankfurt
     plan: free
+    autoDeploy: false
     healthCheckPath: /health
     envVars:
       - key: NODE_ENV
