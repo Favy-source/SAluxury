@@ -15,7 +15,6 @@ const displayFont = Cormorant_Garamond({
 
 const sansFont = Inter({
   subsets: ["latin"],
-  weight: ["400", "500", "600"],
   variable: "--font-sans",
   display: "swap",
   adjustFontFallback: true,

@@ -49,5 +49,15 @@ jobs:
           NEXT_PUBLIC_API_URL: "https://api.saluxury.com"
         run: |
           pnpm --filter @saluxury/api build
-          pnpm --filter @saluxury/web build
-          pnpm --filter @saluxury/admin build
+          for pkg in @saluxury/web @saluxury/admin; do
+            for attempt in 1 2 3; do
+              if pnpm --filter "$pkg" build; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                exit 1
+              fi
+              echo "Retrying $pkg build (attempt $((attempt + 1))/3) after transient next/font fetch error..."
+              sleep 3
+            done
+          done

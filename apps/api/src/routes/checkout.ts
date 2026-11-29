@@ -369,7 +369,7 @@ export async function markOrderPaidAtomically(orderId: string) {
   const db = getDb();
   if (!db) return null;
 
-  return db.$transaction(async (tx) => {
+  const txResult = await db.$transaction(async (tx) => {
     const paidAt = new Date();
 
     // First try claiming normal PENDING_PAYMENT -> PAID atomically.
@@ -406,7 +406,12 @@ export async function markOrderPaidAtomically(orderId: string) {
     if (!existing) return null;
 
     if (claimedPending.count !== 1 && !recoveredLatePayment) {
-      return existing;
+      return {
+        order: existing,
+        didTransition: false as const,
+        shortageDetected: false,
+        recoveredLatePayment: null,
+      };
     }
 
     let shortageDetected = false;
@@ -467,6 +472,21 @@ export async function markOrderPaidAtomically(orderId: string) {
           })
         : existing;
 
+    return {
+      order: paidOrder,
+      didTransition: true as const,
+      shortageDetected,
+      recoveredLatePayment,
+    };
+  });
+
+  if (!txResult) return null;
+
+  // Dispatch emails and audit logs ONLY after the database transaction has committed
+  // so a rolled-back or timed-out transaction never sends duplicate/false confirmations.
+  if (txResult.didTransition) {
+    const { order: paidOrder, shortageDetected, recoveredLatePayment } = txResult;
+
     if (recoveredLatePayment) {
       void writeAuditLog({
         actorId: "system",
@@ -483,7 +503,6 @@ export async function markOrderPaidAtomically(orderId: string) {
           stockShortage: shortageDetected,
         },
       });
-      const lateReason = recoveredLatePayment;
       void resolveOwnerAlertRecipients(paidOrder.storeSlug).then((recipients) =>
         sendLatePaymentOwnerAlertEmail({
           recipients,
@@ -491,7 +510,7 @@ export async function markOrderPaidAtomically(orderId: string) {
           customerEmail: paidOrder.customerEmail,
           totalMinor: paidOrder.totalMinor,
           stockShortage: shortageDetected,
-          reason: lateReason,
+          reason: recoveredLatePayment,
         })
       );
     }
@@ -519,9 +538,9 @@ export async function markOrderPaidAtomically(orderId: string) {
         })),
       });
     }
+  }
 
-    return paidOrder;
-  });
+  return txResult.order;
 }
 
 export async function registerCheckoutRoutes(app: FastifyInstance) {

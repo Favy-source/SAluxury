@@ -48,7 +48,7 @@ Open your local `.env` (and add the same values to **Render** & **GitHub Secrets
 - [ ] Attach your custom domain so Web (`yourdomain.com`), Admin (`admin.yourdomain.com`), and API (`api.yourdomain.com`) share one site, then switch `COOKIE_SAME_SITE="lax"` on Render (required for iOS Safari & Firefox shoppers).
 - [ ] Set a 24+ character `SETUP_TOKEN`, create your first Owner account in Admin Studio, then **delete `SETUP_TOKEN`** from Render.
 - [ ] Register both `/api/v1/webhooks/paystack` and `/api/v1/webhooks/stripe` (`STRIPE_WEBHOOK_SECRET`).
-- [ ] If any test orders exist from before the `paidAt` migration, wipe test orders or backfill `paidAt` (`UPDATE "Order" SET "paidAt" = "createdAt" WHERE status <> 'PENDING_PAYMENT' AND "paidAt" IS NULL;`).
+- [ ] If any test orders exist from before the `paidAt` migration, delete test orders or backfill only actually-paid orders (`UPDATE "Order" SET "paidAt" = "createdAt" WHERE status IN ('PAID','PROCESSING','DISPATCHED','DELIVERED','REFUNDED') AND "paidAt" IS NULL;`).
 - [ ] Confirm your Owner login email and Admin `supportEmail` inbox are monitored for `[ACTION REQUIRED]` late-payment alerts.
 - [ ] After your first Render deploy, inspect one log line to confirm `remoteAddress` shows your real client IP (confirming `TRUST_PROXY_HOPS="1"`).
 
