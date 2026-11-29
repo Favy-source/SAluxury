@@ -8,6 +8,12 @@ services:
     plan: free
     healthCheckPath: /health
     envVars:
+      - key: NODE_ENV
+        value: "production"
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: COOKIE_SAME_SITE
+        value: "lax"
       - key: API_PORT
         value: "4000"
       - key: API_HOST
@@ -20,6 +26,8 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
+      - key: SETUP_TOKEN
+        sync: false
       - key: CORS_ORIGINS
         sync: false
       - key: SUPABASE_URL
@@ -33,4 +41,12 @@ services:
       - key: PAYSTACK_PUBLIC_KEY
         sync: false
       - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: "SA Luxury <concierge@saluxury.com>"
+      - key: WEB_APP_URL
+        sync: false
+      - key: ADMIN_APP_URL
         sync: false

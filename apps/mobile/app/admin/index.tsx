@@ -16,6 +16,7 @@ export default function MobileAdminStudioScreen() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fullName, setFullName] = useState("");
+  const [setupToken, setSetupToken] = useState("");
   const [isSetup, setIsSetup] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -35,8 +36,13 @@ export default function MobileAdminStudioScreen() {
     setSubmitting(true);
     try {
       const res = isSetup
-        ? await apiClient.bootstrapOwner({ fullName, email, password })
-        : await apiClient.login({ email, password });
+        ? await apiClient.bootstrapOwner({
+            setupToken: setupToken.trim(),
+            fullName,
+            email,
+            password,
+          })
+        : await apiClient.login({ email, password, audience: "admin" });
 
       if (res.user.role !== "OWNER" && res.user.role !== "STAFF") {
         throw new Error("Admin or staff permissions required.");
@@ -88,13 +94,24 @@ export default function MobileAdminStudioScreen() {
             )}
 
             {isSetup && (
-              <TextInput
-                value={fullName}
-                onChangeText={setFullName}
-                placeholder="Full Name"
-                placeholderTextColor={colors.muted}
-                className="border border-brand-border px-3.5 py-3 text-sm text-brand-ink"
-              />
+              <>
+                <TextInput
+                  secureTextEntry
+                  autoCapitalize="none"
+                  value={setupToken}
+                  onChangeText={setSetupToken}
+                  placeholder="One-time Setup Token"
+                  placeholderTextColor={colors.muted}
+                  className="border border-brand-border px-3.5 py-3 text-sm text-brand-ink"
+                />
+                <TextInput
+                  value={fullName}
+                  onChangeText={setFullName}
+                  placeholder="Full Name"
+                  placeholderTextColor={colors.muted}
+                  className="border border-brand-border px-3.5 py-3 text-sm text-brand-ink"
+                />
+              </>
             )}
 
             <TextInput
@@ -176,6 +193,17 @@ export default function MobileAdminStudioScreen() {
             ))}
           </View>
 
+          {/* Quick Navigation Actions: Orders + New Piece */}
+          <View className="flex-row gap-3 mb-5">
+            <Pressable
+              onPress={() => router.push("/admin/orders")}
+              className="flex-1 bg-brand-canvas border border-brand-border p-4 flex-row items-center justify-between"
+            >
+              <Text className="text-xs font-medium text-brand-ink">Manage Orders</Text>
+              <Ionicons name="arrow-forward" size={16} color={colors.ink} />
+            </Pressable>
+          </View>
+
           {/* Live Catalog List */}
           <View className="bg-brand-canvas border border-brand-border mb-6">
             <View className="p-4 border-b border-brand-border flex-row items-center justify-between">
@@ -193,13 +221,14 @@ export default function MobileAdminStudioScreen() {
             </View>
             {(productsData?.items ?? []).length === 0 ? (
               <Text className="p-5 text-xs text-brand-muted">
-                No products uploaded yet. Tap &ldquo;+ New Piece&rdquo; to publish straight from
-                your phone.
+                No products uploaded yet. Tap &ldquo;+ New Piece&rdquo; to snap photos and publish
+                straight from your phone.
               </Text>
             ) : (
               (productsData?.items ?? []).map((p) => (
-                <View
+                <Pressable
                   key={p.id}
+                  onPress={() => router.push(`/admin/product/${p.id}`)}
                   className="p-4 border-b border-brand-border/60 flex-row items-center justify-between"
                 >
                   <View className="flex-1 pr-3">
@@ -207,7 +236,7 @@ export default function MobileAdminStudioScreen() {
                       {p.title}
                     </Text>
                     <Text className="text-[11px] text-brand-muted mt-0.5">
-                      {p.status} · {p.colorways.length} colorway(s)
+                      {p.status} · {p.colorways.length} colorway(s) · Tap to edit stock
                     </Text>
                   </View>
                   <Text className="text-xs font-medium text-brand-ink">
@@ -216,7 +245,7 @@ export default function MobileAdminStudioScreen() {
                       brandConfig.commerce.defaultCurrency
                     )}
                   </Text>
-                </View>
+                </Pressable>
               ))
             )}
           </View>

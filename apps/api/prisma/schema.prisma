@@ -211,21 +211,66 @@ enum UserRole {
 }
 
 model User {
-  id            String         @id @default(cuid())
-  storeSlug     String         @default("sa-luxury")
+  id            String               @id @default(cuid())
+  storeSlug     String               @default("sa-luxury")
   email         String
   passwordHash  String
   fullName      String
   phone         String?
-  role          UserRole       @default(CUSTOMER)
+  role          UserRole             @default(CUSTOMER)
+  isActive      Boolean              @default(true)
+  tokenVersion  Int                  @default(0)
   addresses     Address[]
   carts         Cart[]
   orders        Order[]
   wishlistItems WishlistItem[]
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  resetTokens   PasswordResetToken[]
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
 
   @@unique([storeSlug, email])
+  @@unique([storeSlug, phone])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  storeSlug  String   @default("sa-luxury")
+  actorId    String
+  actorEmail String
+  actorRole  UserRole
+  action     String
+  targetType String
+  targetId   String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([storeSlug, createdAt])
+}
+
+model StaffInvitation {
+  id         String    @id @default(cuid())
+  storeSlug  String    @default("sa-luxury")
+  email      String
+  role       UserRole  @default(STAFF)
+  token      String    @unique
+  invitedBy  String?
+  expiresAt  DateTime
+  acceptedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([storeSlug, email])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token     String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
 }
 
 model Address {
@@ -345,13 +390,15 @@ model Order {
   shippingZoneName  String
   currency          String      @default("NGN")
   subtotalMinor     Int
-  discountMinor     Int         @default(0)
-  shippingFeeMinor  Int         @default(0)
-  totalMinor        Int
-  promoCodeUsed     String?
+  discountMinor      Int         @default(0)
+  shippingFeeMinor   Int         @default(0)
+  totalMinor         Int
+  chargedAmountMinor Int?
+  promoCodeUsed      String?
   paymentProvider   String      @default("paystack")
   paymentReference  String?     @unique
   status            OrderStatus @default(PENDING_PAYMENT)
+  stockShortage     Boolean     @default(false)
   trackingNote      String?
   items             OrderItem[]
   createdAt         DateTime    @default(now())

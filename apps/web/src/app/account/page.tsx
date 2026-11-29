@@ -5,27 +5,20 @@ import Link from "next/link";
 import { Check, LogOut } from "lucide-react";
 import type { AuthUser, OrderDetail } from "@saluxury/types";
 import { brandConfig, formatMoney } from "@saluxury/brand-config";
-import { createApiClient } from "@saluxury/api-client";
-
-const CUSTOMER_TOKEN_KEY = "saluxury_customer_token";
-
-function getCustomerApi() {
-  return createApiClient({
-    baseUrl: process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000",
-    getToken: () =>
-      typeof window !== "undefined" ? window.localStorage.getItem(CUSTOMER_TOKEN_KEY) : null,
-  });
-}
+import { apiClient } from "@/lib/api";
 
 export default function WebAccountPage() {
-  const [tab, setTab] = useState<"signin" | "register">("signin");
+  const [tab, setTab] = useState<"signin" | "register" | "forgot" | "reset">("signin");
   const [user, setUser] = useState<AuthUser | null>(null);
   const [orders, setOrders] = useState<OrderDetail[]>([]);
   const [loadingUser, setLoadingUser] = useState(true);
 
-  // Sign In fields
+  // Sign In & Recovery fields
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
+  const [resetCode, setResetCode] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
   const [keepSignedIn, setKeepSignedIn] = useState(true);
 
   // Create Account fields
@@ -42,20 +35,13 @@ export default function WebAccountPage() {
   useEffect(() => {
     let active = true;
     async function hydrate() {
-      const token =
-        typeof window !== "undefined" ? window.localStorage.getItem(CUSTOMER_TOKEN_KEY) : null;
-      if (!token) {
-        if (active) setLoadingUser(false);
-        return;
-      }
       try {
-        const api = getCustomerApi();
-        const me = await api.getMe();
+        const me = await apiClient.getMe();
         if (active) setUser(me);
-        const myOrders = await api.getMyOrders().catch(() => ({ items: [] }));
+        const myOrders = await apiClient.getMyOrders().catch(() => ({ items: [] }));
         if (active) setOrders(myOrders.items);
       } catch {
-        window.localStorage.removeItem(CUSTOMER_TOKEN_KEY);
+        // Not signed in
       } finally {
         if (active) setLoadingUser(false);
       }
@@ -71,9 +57,10 @@ export default function WebAccountPage() {
     setError(null);
     setSubmitting(true);
     try {
-      const res = await getCustomerApi().login({ email: identifier.trim(), password });
-      window.localStorage.setItem(CUSTOMER_TOKEN_KEY, res.token);
+      const res = await apiClient.login({ email: identifier.trim(), password });
       setUser(res.user);
+      const myOrders = await apiClient.getMyOrders().catch(() => ({ items: [] }));
+      setOrders(myOrders.items);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Sign in failed.");
     } finally {
@@ -87,14 +74,13 @@ export default function WebAccountPage() {
     setSubmitting(true);
     try {
       const fullPhone = phoneLocal.trim() ? `${countryCode}${phoneLocal.replace(/\s+/g, "")}` : undefined;
-      const res = await getCustomerApi().registerCustomer({
+      const res = await apiClient.registerCustomer({
         firstName: firstName.trim(),
         lastName: lastName.trim(),
         email: regEmail.trim(),
         phone: fullPhone,
         password: regPassword,
       });
-      window.localStorage.setItem(CUSTOMER_TOKEN_KEY, res.token);
       setUser(res.user);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Registration failed.");
@@ -103,9 +89,10 @@ export default function WebAccountPage() {
     }
   }
 
-  function handleLogout() {
-    window.localStorage.removeItem(CUSTOMER_TOKEN_KEY);
+  async function handleLogout() {
+    await apiClient.logout().catch(() => undefined);
     setUser(null);
+    setOrders([]);
   }
 
   return (
@@ -285,13 +272,118 @@ export default function WebAccountPage() {
                 </button>
               </div>
 
+              {notice && (
+                <div className="border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs text-emerald-950">
+                  {notice}
+                </div>
+              )}
+
               {error && (
                 <div className="border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-900">
                   {error}
                 </div>
               )}
 
-              {tab === "signin" ? (
+              {tab === "forgot" ? (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setError(null);
+                    setNotice(null);
+                    setSubmitting(true);
+                    try {
+                      const res = await apiClient.forgotPassword({
+                        email: identifier.trim(),
+                      });
+                      setNotice(res.message);
+                      setTab("reset");
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "Could not request reset.");
+                    } finally {
+                      setSubmitting(false);
+                    }
+                  }}
+                  className="space-y-4"
+                >
+                  <h2 className="font-display text-3xl font-normal">Reset your password</h2>
+                  <p className="text-xs text-brand-muted">
+                    Enter your account email to receive a secure password reset code.
+                  </p>
+                  <input
+                    required
+                    type="email"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full min-h-[46px] border border-brand-border px-3.5 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="w-full min-h-[48px] bg-brand-ink text-brand-onInk text-[11px] tracking-caps uppercase font-medium"
+                  >
+                    {submitting ? "Sending..." : "Send Reset Code"}
+                  </button>
+                </form>
+              ) : tab === "reset" ? (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setError(null);
+                    setNotice(null);
+                    setSubmitting(true);
+                    try {
+                      const res = await apiClient.resetPassword({
+                        email: identifier.trim(),
+                        token: resetCode.trim(),
+                        newPassword,
+                      });
+                      setNotice(res.message);
+                      setResetCode("");
+                      setNewPassword("");
+                      setTab("signin");
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "Could not reset password.");
+                    } finally {
+                      setSubmitting(false);
+                    }
+                  }}
+                  className="space-y-4"
+                >
+                  <h2 className="font-display text-3xl font-normal">Choose a new password</h2>
+                  <input
+                    required
+                    type="email"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="Account email"
+                    className="w-full min-h-[46px] border border-brand-border px-3.5 text-sm"
+                  />
+                  <input
+                    required
+                    value={resetCode}
+                    onChange={(e) => setResetCode(e.target.value)}
+                    placeholder="Paste reset code from email"
+                    className="w-full min-h-[46px] border border-brand-border px-3.5 text-sm font-mono"
+                  />
+                  <input
+                    required
+                    minLength={8}
+                    type="password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="New password (min 8 chars)"
+                    className="w-full min-h-[46px] border border-brand-border px-3.5 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="w-full min-h-[48px] bg-brand-ink text-brand-onInk text-[11px] tracking-caps uppercase font-medium"
+                  >
+                    {submitting ? "Updating..." : "Update Password"}
+                  </button>
+                </form>
+              ) : tab === "signin" ? (
                 <form onSubmit={handleSignIn} className="space-y-4">
                   <h2 className="font-display text-3xl font-normal">Welcome back</h2>
 
@@ -329,7 +421,17 @@ export default function WebAccountPage() {
                       />
                       <span>Keep me signed in</span>
                     </label>
-                    <span className="underline text-brand-muted">Forgot password?</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setNotice(null);
+                        setTab("forgot");
+                      }}
+                      className="underline text-brand-muted hover:text-brand-ink"
+                    >
+                      Forgot password?
+                    </button>
                   </div>
 
                   <button

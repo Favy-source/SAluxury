@@ -73,17 +73,19 @@ export const CheckoutInitializeInputSchema = z.object({
   items: z
     .array(
       z.object({
-        variantId: z.string().min(1),
-        quantity: z.number().int().positive(),
+        variantId: z.string().min(1).max(64),
+        quantity: z.number().int().min(1).max(20),
       })
     )
-    .min(1),
+    .min(1)
+    .max(50),
 });
 export type CheckoutInitializeInput = z.infer<typeof CheckoutInitializeInputSchema>;
 
 export const CheckoutInitializeResponseSchema = z.object({
   orderId: z.string(),
   orderNumber: z.string(),
+  trackingToken: z.string().optional(),
   paymentProvider: z.enum(["paystack", "stripe"]),
   reference: z.string(),
   authorizationUrl: z.string().url(),
@@ -113,6 +115,7 @@ export const OrderDetailSchema = z.object({
   paymentProvider: z.string(),
   paymentReference: z.string().nullable().optional(),
   status: OrderStatusSchema,
+  stockShortage: z.boolean().optional(),
   trackingNote: z.string().nullable().optional(),
   createdAt: z.string(),
   items: z.array(

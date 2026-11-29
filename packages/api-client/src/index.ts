@@ -18,6 +18,7 @@ export {
   useAdminOrders,
   useAdminCustomers,
   useAdminPromoCodes,
+  useAdminStaff,
   useAdminStoreConfig,
   useAdminShippingZones,
 } from "./hooks";

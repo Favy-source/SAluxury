@@ -19,6 +19,7 @@ export const queryKeys = {
   adminOrders: ["admin", "orders"] as const,
   adminCustomers: ["admin", "customers"] as const,
   adminPromoCodes: ["admin", "promo-codes"] as const,
+  adminStaff: ["admin", "staff"] as const,
   adminStoreConfig: ["admin", "store-config"] as const,
   adminShippingZones: ["admin", "shipping-zones"] as const,
 };
@@ -78,11 +79,16 @@ export function useShippingZones(client: SaluxuryApiClient) {
   });
 }
 
-export function useOrderByNumber(client: SaluxuryApiClient, orderNumber: string) {
+export function useOrderByNumber(
+  client: SaluxuryApiClient,
+  orderNumber: string,
+  opts?: { email?: string; trackingToken?: string; enabled?: boolean }
+) {
   return useQuery({
-    queryKey: ["orders", orderNumber] as const,
-    queryFn: () => client.getOrderByNumber(orderNumber),
-    enabled: Boolean(orderNumber),
+    queryKey: ["orders", orderNumber, opts?.email ?? "", opts?.trackingToken ?? ""] as const,
+    queryFn: () => client.getOrderByNumber(orderNumber, opts),
+    enabled: Boolean(orderNumber) && (opts?.enabled ?? true),
+    retry: false,
   });
 }
 
@@ -146,6 +152,14 @@ export function useAdminPromoCodes(client: SaluxuryApiClient, enabled = true) {
   return useQuery({
     queryKey: queryKeys.adminPromoCodes,
     queryFn: () => client.getAdminPromoCodes(),
+    enabled,
+  });
+}
+
+export function useAdminStaff(client: SaluxuryApiClient, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.adminStaff,
+    queryFn: () => client.getAdminStaff(),
     enabled,
   });
 }

@@ -1,4 +1,5 @@
 import type {
+  AcceptInviteInput,
   AdminOrderSummary,
   AdminOverview,
   AuthResponse,
@@ -9,6 +10,7 @@ import type {
   CheckoutInitializeInput,
   CheckoutInitializeResponse,
   Collection,
+  ForgotPasswordInput,
   HealthResponse,
   LoginInput,
   OrderDetail,
@@ -17,7 +19,10 @@ import type {
   ProductListResponse,
   PromoCode,
   RegisterCustomerInput,
+  ResetPasswordInput,
   ShippingZone,
+  StaffInvitation,
+  StaffInviteInput,
   StoreConfig,
   StorefrontSection,
   UpdateStoreConfigInput,
@@ -34,6 +39,7 @@ import type {
 
 export interface ApiClientConfig {
   baseUrl: string;
+  audience?: "customer" | "admin";
   getToken?: () => string | null | Promise<string | null>;
 }
 
@@ -68,6 +74,10 @@ export function createApiClient(config: ApiClientConfig) {
   async function request<T>(path: string, init?: RequestInit): Promise<T> {
     const token = config.getToken ? await config.getToken() : null;
     const headers = new Headers(init?.headers);
+    headers.set("X-Requested-With", "saluxury-client");
+    if (config.audience) {
+      headers.set("X-Session-Scope", config.audience);
+    }
     const isFormData = typeof FormData !== "undefined" && init?.body instanceof FormData;
     if (!isFormData && !headers.has("Content-Type") && init?.body) {
       headers.set("Content-Type", "application/json");
@@ -78,6 +88,7 @@ export function createApiClient(config: ApiClientConfig) {
 
     const res = await fetch(`${baseUrl}${path}`, {
       ...init,
+      credentials: "include",
       headers,
     });
 
@@ -149,8 +160,17 @@ export function createApiClient(config: ApiClientConfig) {
         method: "POST",
         body: JSON.stringify(input),
       }),
-    getOrderByNumber: (orderNumber: string) =>
-      request<OrderDetail>(`/api/v1/orders/${encodeURIComponent(orderNumber)}`),
+    getOrderByNumber: (
+      orderNumber: string,
+      opts?: { email?: string; trackingToken?: string }
+    ) => {
+      const headers: Record<string, string> = {};
+      if (opts?.email) headers["X-Order-Email"] = opts.email;
+      if (opts?.trackingToken) headers["X-Order-Token"] = opts.trackingToken;
+      return request<OrderDetail>(`/api/v1/orders/${encodeURIComponent(orderNumber)}`, {
+        headers,
+      });
+    },
     getMyOrders: () => request<{ items: OrderDetail[] }>("/api/v1/customer/orders"),
 
     // Auth
@@ -163,14 +183,53 @@ export function createApiClient(config: ApiClientConfig) {
     login: (input: LoginInput) =>
       request<AuthResponse>("/api/v1/auth/login", {
         method: "POST",
-        body: JSON.stringify(input),
+        body: JSON.stringify({
+          ...input,
+          audience: input.audience ?? config.audience ?? "customer",
+        }),
+      }),
+    logout: (allDevices = false) =>
+      request<{ message: string }>("/api/v1/auth/logout", {
+        method: "POST",
+        body: JSON.stringify({
+          allDevices,
+          audience: config.audience ?? "customer",
+        }),
       }),
     registerCustomer: (input: RegisterCustomerInput) =>
       request<AuthResponse>("/api/v1/auth/register", {
         method: "POST",
         body: JSON.stringify(input),
       }),
+    acceptInvite: (input: AcceptInviteInput) =>
+      request<AuthResponse>("/api/v1/auth/accept-invite", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    forgotPassword: (input: ForgotPasswordInput) =>
+      request<{ message: string }>("/api/v1/auth/forgot-password", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    resetPassword: (input: ResetPasswordInput) =>
+      request<{ message: string }>("/api/v1/auth/reset-password", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
     getMe: () => request<AuthUser>("/api/v1/auth/me"),
+
+    // Admin Staff & Invitations (OWNER only)
+    getAdminStaff: () =>
+      request<{ staff: AuthUser[]; invitations: StaffInvitation[] }>("/api/v1/admin/staff"),
+    inviteStaff: (input: StaffInviteInput) =>
+      request<StaffInvitation>("/api/v1/admin/staff/invite", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    revokeStaffInvitation: (id: string) =>
+      request<void>(`/api/v1/admin/staff/invitations/${id}`, { method: "DELETE" }),
+    deactivateStaff: (id: string) =>
+      request<void>(`/api/v1/admin/staff/${id}`, { method: "DELETE" }),
 
     // Admin Studio
     getAdminOverview: () => request<AdminOverview>("/api/v1/admin/overview"),

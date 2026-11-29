@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import type { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { brandConfig } from "@saluxury/brand-config";
 import {
@@ -93,7 +94,7 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
     {
       schema: {
         tags: ["Catalog"],
-        summary: "List published products with real-time faceted filtering, sorting & pagination",
+        summary: "List published products with DB-level faceted filtering, sorting & pagination",
         querystring: z.object({
           category: z.string().optional(),
           color: z.string().optional(),
@@ -101,10 +102,10 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
           fabric: z.string().optional(),
           minPrice: z.coerce.number().int().nonnegative().optional(),
           maxPrice: z.coerce.number().int().nonnegative().optional(),
-          search: z.string().optional(),
+          search: z.string().max(120).optional(),
           featured: z.string().optional(),
           sort: z.enum(["featured", "newest", "price_asc", "price_desc"]).optional(),
-          limit: z.coerce.number().int().min(1).max(100).optional(),
+          limit: z.coerce.number().int().min(1).max(60).optional(),
           offset: z.coerce.number().int().min(0).optional(),
         }),
         response: { 200: ProductListResponseSchema },
@@ -130,102 +131,123 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
         offset?: number;
       };
 
-      try {
-        // Fetch live published items matching base scope to build exact real-time facets
-        const baseProducts = await db.product.findMany({
-          where: {
-            storeSlug: brandConfig.storeSlug,
-            status: "PUBLISHED",
-            ...(q.featured === "true" ? { featured: true } : {}),
-            ...(q.category && q.category !== "all" && q.category !== "new-arrivals"
-              ? { category: { slug: q.category } }
-              : {}),
-            ...(q.search
-              ? {
-                  OR: [
-                    { title: { contains: q.search, mode: "insensitive" } },
-                    { subtitle: { contains: q.search, mode: "insensitive" } },
-                    { description: { contains: q.search, mode: "insensitive" } },
-                    { fabricType: { contains: q.search, mode: "insensitive" } },
-                  ],
-                }
-              : {}),
-          },
-          include: {
-            category: true,
-            colorways: {
-              orderBy: { sortOrder: "asc" },
-              include: {
-                media: { orderBy: { sortOrder: "asc" } },
-                variants: true,
-              },
+      const limit = q.limit ?? 24;
+      const offset = q.offset ?? 0;
+
+      const baseWhere: Prisma.ProductWhereInput = {
+        storeSlug: brandConfig.storeSlug,
+        status: "PUBLISHED",
+        ...(q.featured === "true" ? { featured: true } : {}),
+        ...(q.category && q.category !== "all" && q.category !== "new-arrivals"
+          ? { category: { slug: q.category } }
+          : {}),
+        ...(q.search
+          ? {
+              OR: [
+                { title: { contains: q.search, mode: "insensitive" } },
+                { subtitle: { contains: q.search, mode: "insensitive" } },
+                { description: { contains: q.search, mode: "insensitive" } },
+                { fabricType: { contains: q.search, mode: "insensitive" } },
+              ],
+            }
+          : {}),
+      };
+
+      const colorwayConditions: Prisma.ColorwayWhereInput[] = [];
+      if (q.color) {
+        colorwayConditions.push({
+          OR: [
+            { slug: { equals: q.color, mode: "insensitive" } },
+            { name: { equals: q.color, mode: "insensitive" } },
+          ],
+        });
+      }
+      if (q.size || q.minPrice !== undefined || q.maxPrice !== undefined) {
+        colorwayConditions.push({
+          variants: {
+            some: {
+              ...(q.size ? { size: { equals: q.size, mode: "insensitive" } } : {}),
+              ...(q.minPrice !== undefined || q.maxPrice !== undefined
+                ? {
+                    priceMinor: {
+                      ...(q.minPrice !== undefined ? { gte: q.minPrice } : {}),
+                      ...(q.maxPrice !== undefined ? { lte: q.maxPrice } : {}),
+                    },
+                  }
+                : {}),
             },
           },
-          orderBy: { createdAt: "desc" },
         });
+      }
 
-        // Compute live facets from actual published stock
-        const colorMap = new Map<string, { name: string; slug: string; hexCode: string }>();
-        const sizeSet = new Set<string>();
-        const fabricSet = new Set<string>();
+      const filteredWhere: Prisma.ProductWhereInput = {
+        ...baseWhere,
+        ...(q.fabric ? { fabricType: { equals: q.fabric, mode: "insensitive" } } : {}),
+        ...(colorwayConditions.length > 0
+          ? { colorways: { some: { AND: colorwayConditions } } }
+          : {}),
+      };
 
-        for (const p of baseProducts) {
-          if (p.fabricType) fabricSet.add(p.fabricType);
-          for (const cw of p.colorways) {
-            if (!colorMap.has(cw.slug)) {
-              colorMap.set(cw.slug, { name: cw.name, slug: cw.slug, hexCode: cw.hexCode });
-            }
-            for (const v of cw.variants) {
-              sizeSet.add(v.size);
-            }
-          }
-        }
+      try {
+        const orderBy: Prisma.ProductOrderByWithRelationInput[] =
+          q.sort === "featured"
+            ? [{ featured: "desc" }, { createdAt: "desc" }]
+            : [{ createdAt: "desc" }];
 
-        // Apply active facet filters
-        let filtered = baseProducts.filter((p) => {
-          if (q.fabric && p.fabricType?.toLowerCase() !== q.fabric.toLowerCase()) {
-            return false;
-          }
-          if (q.color) {
-            const hasColor = p.colorways.some(
-              (cw) =>
-                cw.slug.toLowerCase() === q.color!.toLowerCase() ||
-                cw.name.toLowerCase() === q.color!.toLowerCase()
-            );
-            if (!hasColor) return false;
-          }
-          if (q.size) {
-            const hasSize = p.colorways.some((cw) =>
-              cw.variants.some((v) => v.size.toLowerCase() === q.size!.toLowerCase())
-            );
-            if (!hasSize) return false;
-          }
-          if (q.minPrice !== undefined || q.maxPrice !== undefined) {
+        const isPriceSort = q.sort === "price_asc" || q.sort === "price_desc";
+
+        const [total, rawProducts, fabricRows, colorRows, sizeRows] = await Promise.all([
+          db.product.count({ where: filteredWhere }),
+          db.product.findMany({
+            where: filteredWhere,
+            include: {
+              category: true,
+              colorways: {
+                orderBy: { sortOrder: "asc" },
+                include: {
+                  media: { orderBy: { sortOrder: "asc" } },
+                  variants: true,
+                },
+              },
+            },
+            orderBy,
+            skip: isPriceSort ? undefined : offset,
+            take: isPriceSort ? 200 : limit,
+          }),
+          db.product.findMany({
+            where: { ...baseWhere, fabricType: { not: null } },
+            select: { fabricType: true },
+            distinct: ["fabricType"],
+            take: 100,
+          }),
+          db.colorway.findMany({
+            where: { product: baseWhere },
+            select: { name: true, slug: true, hexCode: true },
+            distinct: ["slug"],
+            take: 100,
+          }),
+          db.variant.findMany({
+            where: { colorway: { product: baseWhere } },
+            select: { size: true },
+            distinct: ["size"],
+            take: 50,
+          }),
+        ]);
+
+        let paged = rawProducts;
+        if (isPriceSort) {
+          const minPriceOf = (p: (typeof rawProducts)[number]) => {
             const prices = p.colorways.flatMap((cw) => cw.variants.map((v) => v.priceMinor));
-            const minP = prices.length ? Math.min(...prices) : 0;
-            if (q.minPrice !== undefined && minP < q.minPrice) return false;
-            if (q.maxPrice !== undefined && minP > q.maxPrice) return false;
-          }
-          return true;
-        });
-
-        const minPriceOf = (p: (typeof filtered)[number]) => {
-          const prices = p.colorways.flatMap((cw) => cw.variants.map((v) => v.priceMinor));
-          return prices.length ? Math.min(...prices) : 0;
-        };
-
-        if (q.sort === "price_asc") {
-          filtered = [...filtered].sort((a, b) => minPriceOf(a) - minPriceOf(b));
-        } else if (q.sort === "price_desc") {
-          filtered = [...filtered].sort((a, b) => minPriceOf(b) - minPriceOf(a));
-        } else if (q.sort === "featured") {
-          filtered = [...filtered].sort((a, b) => Number(b.featured) - Number(a.featured));
+            return prices.length ? Math.min(...prices) : 0;
+          };
+          paged = [...rawProducts]
+            .sort((a, b) =>
+              q.sort === "price_asc"
+                ? minPriceOf(a) - minPriceOf(b)
+                : minPriceOf(b) - minPriceOf(a)
+            )
+            .slice(offset, offset + limit);
         }
-
-        const total = filtered.length;
-        const offset = q.offset ?? 0;
-        const limit = q.limit ?? 24;
-        const paged = filtered.slice(offset, offset + limit);
 
         const items = paged.map((p) => ({
           id: p.id,
@@ -279,22 +301,27 @@ export async function registerCatalogRoutes(app: FastifyInstance) {
         }));
 
         const sizeOrder = ["XS", "S", "M", "L", "XL", "XXL", "One Size"];
-        const sortedSizes = Array.from(sizeSet).sort((a, b) => {
-          const ia = sizeOrder.indexOf(a);
-          const ib = sizeOrder.indexOf(b);
-          if (ia !== -1 && ib !== -1) return ia - ib;
-          if (ia !== -1) return -1;
-          if (ib !== -1) return 1;
-          return a.localeCompare(b);
-        });
+        const sortedSizes = sizeRows
+          .map((r) => r.size)
+          .sort((a, b) => {
+            const ia = sizeOrder.indexOf(a);
+            const ib = sizeOrder.indexOf(b);
+            if (ia !== -1 && ib !== -1) return ia - ib;
+            if (ia !== -1) return -1;
+            if (ib !== -1) return 1;
+            return a.localeCompare(b);
+          });
 
         return {
           items,
           total,
           facets: {
-            colors: Array.from(colorMap.values()),
+            colors: colorRows,
             sizes: sortedSizes,
-            fabrics: Array.from(fabricSet).sort(),
+            fabrics: fabricRows
+              .map((r) => r.fabricType)
+              .filter((f): f is string => Boolean(f))
+              .sort(),
           },
         };
       } catch {

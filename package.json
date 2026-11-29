@@ -12,6 +12,7 @@
     "dev:admin": "pnpm --filter @saluxury/admin dev",
     "dev:mobile": "pnpm --filter @saluxury/mobile start",
     "build": "turbo run build",
+    "test": "pnpm --filter @saluxury/api test",
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint",
     "db:generate": "pnpm --filter @saluxury/api db:generate",
@@ -23,5 +24,13 @@
   "devDependencies": {
     "turbo": "^2.5.0",
     "typescript": "^5.8.2"
+  },
+  "pnpm": {
+    "overrides": {
+      "fast-jwt": ">=6.3.7",
+      "postcss": ">=8.5.34",
+      "effect": "^3.22.1",
+      "@fastify/static": ">=10.1.2"
+    }
   }
 }

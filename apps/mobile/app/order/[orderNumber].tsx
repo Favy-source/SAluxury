@@ -1,18 +1,26 @@
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { useState } from "react";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { brandConfig, formatMoney } from "@saluxury/brand-config";
 import { useOrderByNumber } from "@saluxury/api-client";
+import { colors } from "@saluxury/ui-tokens";
 import { apiClient } from "@/lib/api";
 
 export default function MobileOrderTrackingScreen() {
   const router = useRouter();
-  const { orderNumber } = useLocalSearchParams<{ orderNumber: string }>();
-  const { data: order, refetch } = useOrderByNumber(apiClient, orderNumber ?? "");
+  const { orderNumber, t } = useLocalSearchParams<{ orderNumber: string; t?: string }>();
+  const [emailInput, setEmailInput] = useState("");
+  const [submittedEmail, setSubmittedEmail] = useState<string | undefined>(undefined);
+
+  const { data: order, error, refetch } = useOrderByNumber(apiClient, orderNumber ?? "", {
+    trackingToken: typeof t === "string" ? t : undefined,
+    email: submittedEmail,
+  });
 
   return (
     <SafeAreaView className="flex-1 bg-brand-canvas px-5 pt-6" edges={["top", "bottom"]}>
-      <ScrollView className="flex-1">
+      <ScrollView className="flex-1" keyboardShouldPersistTaps="handled">
         <Text className="text-[10px] tracking-editorial uppercase text-brand-muted mb-1">
           Order Tracking
         </Text>
@@ -48,6 +56,28 @@ export default function MobileOrderTrackingScreen() {
 
             <Pressable onPress={() => refetch()} className="border border-brand-ink py-3.5 items-center">
               <Text className="text-xs uppercase tracking-caps text-brand-ink">Refresh Status</Text>
+            </Pressable>
+          </View>
+        ) : error ? (
+          <View className="gap-3 mt-4 border border-brand-border p-4 bg-brand-surface">
+            <Text className="text-xs text-brand-ink font-medium">Verify your checkout email</Text>
+            <Text className="text-xs text-brand-muted">
+              Enter the email address used for this order to view live status.
+            </Text>
+            <TextInput
+              autoCapitalize="none"
+              keyboardType="email-address"
+              value={emailInput}
+              onChangeText={setEmailInput}
+              placeholder="you@example.com"
+              placeholderTextColor={colors.muted}
+              className="border border-brand-border bg-brand-canvas px-3 py-2.5 text-sm text-brand-ink"
+            />
+            <Pressable
+              onPress={() => setSubmittedEmail(emailInput.trim())}
+              className="bg-brand-ink py-3 items-center"
+            >
+              <Text className="text-xs uppercase tracking-caps text-white">Verify &amp; Track</Text>
             </Pressable>
           </View>
         ) : (

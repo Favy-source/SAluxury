@@ -4,12 +4,15 @@ import { brandConfig } from "@saluxury/brand-config";
 import {
   AdminOrderSummarySchema,
   AdminOverviewSchema,
+  AuthUserSchema,
   CategorySchema,
   CollectionSchema,
   OrderStatusSchema,
   ProductSchema,
   PromoCodeSchema,
   ShippingZoneSchema,
+  StaffInvitationSchema,
+  StaffInviteInputSchema,
   StoreConfigSchema,
   StorefrontSectionSchema,
   UpdateStoreConfigInputSchema,
@@ -22,10 +25,13 @@ import {
   UpsertStorefrontSectionInputSchema,
 } from "@saluxury/types";
 import { getDb } from "../db";
-import { requireAdmin } from "../plugins/auth";
+import { requireAdmin, requireOwner } from "../plugins/auth";
 import { storeUploadedImage } from "../services/storage";
+import { sendOrderStatusEmail, sendStaffInviteEmail } from "../services/email";
 import { slugify } from "../utils/slug";
 import { errorResponses } from "../utils/http";
+import { generateSecureToken, hashToken, writeAuditLog } from "../utils/security";
+import { markOrderPaidAtomically, releasePromoSlot } from "./checkout";
 
 function serializeProduct(p: {
   id: string;
@@ -591,6 +597,20 @@ export async function registerAdminRoutes(app: FastifyInstance) {
         },
       });
 
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "PRODUCT_CREATED",
+        targetType: "Product",
+        targetId: created.id,
+        metadata: {
+          title: created.title,
+          status: created.status,
+          pricesMinor: created.colorways.flatMap((c) => c.variants.map((v) => v.priceMinor)),
+        },
+      });
+
       return reply.status(201).send(serializeProduct(created));
     }
   );
@@ -670,6 +690,20 @@ export async function registerAdminRoutes(app: FastifyInstance) {
         });
       });
 
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "PRODUCT_UPDATED",
+        targetType: "Product",
+        targetId: updated.id,
+        metadata: {
+          title: updated.title,
+          status: updated.status,
+          pricesMinor: updated.colorways.flatMap((c) => c.variants.map((v) => v.priceMinor)),
+        },
+      });
+
       return serializeProduct(updated);
     }
   );
@@ -684,7 +718,23 @@ export async function registerAdminRoutes(app: FastifyInstance) {
       const db = getDb();
       if (!db) return reply.status(503).send({ message: "Database not configured." });
       const { id } = request.params as { id: string };
-      await db.product.delete({ where: { id } });
+      const existing = await db.product.findFirst({
+        where: { id, storeSlug: brandConfig.storeSlug },
+        select: { id: true, title: true },
+      });
+      if (!existing) {
+        return reply.status(404).send({ message: "Product not found." });
+      }
+      await db.product.delete({ where: { id: existing.id } });
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "PRODUCT_DELETED",
+        targetType: "Product",
+        targetId: existing.id,
+        metadata: { title: existing.title },
+      });
       return reply.status(204).send();
     }
   );
@@ -745,13 +795,91 @@ export async function registerAdminRoutes(app: FastifyInstance) {
 
       const { id } = request.params as { id: string };
       const body = request.body as { status: z.infer<typeof OrderStatusSchema>; trackingNote?: string };
-      const o = await db.order.update({
-        where: { id },
-        data: {
-          status: body.status,
-          ...(body.trackingNote !== undefined ? { trackingNote: body.trackingNote } : {}),
+
+      const existing = await db.order.findFirst({
+        where: { id, storeSlug: brandConfig.storeSlug },
+      });
+      if (!existing) {
+        return reply.status(404).send({ message: "Order not found." });
+      }
+
+      const ownerOnlyStatuses = new Set(["PAID", "CANCELLED", "REFUNDED"]);
+      if (ownerOnlyStatuses.has(body.status) && body.status !== existing.status && request.user.role !== "OWNER") {
+        return reply.status(403).send({
+          message: "Only store owners can mark an order PAID, CANCELLED, or REFUNDED.",
+        });
+      }
+
+      // Enforce strict fulfilment state machine: unpaid orders can NEVER jump to fulfilment
+      const allowedTransitions: Record<string, string[]> = {
+        PENDING_PAYMENT: ["PENDING_PAYMENT", "PAID", "CANCELLED"],
+        PAID: ["PAID", "PROCESSING", "DISPATCHED", "DELIVERED", "CANCELLED", "REFUNDED"],
+        PROCESSING: ["PROCESSING", "DISPATCHED", "DELIVERED", "CANCELLED", "REFUNDED"],
+        DISPATCHED: ["DISPATCHED", "DELIVERED", "REFUNDED"],
+        DELIVERED: ["DELIVERED", "REFUNDED"],
+        CANCELLED: ["CANCELLED"],
+        REFUNDED: ["REFUNDED"],
+      };
+      const validTargets = allowedTransitions[existing.status] ?? [];
+      if (!validTargets.includes(body.status)) {
+        return reply.status(400).send({
+          message: `Cannot transition order from ${existing.status} to ${body.status}.`,
+        });
+      }
+
+      let o = existing;
+      if (existing.status === "PENDING_PAYMENT" && body.status === "PAID") {
+        const paid = await markOrderPaidAtomically(existing.id);
+        if (!paid) return reply.status(404).send({ message: "Order not found." });
+        o =
+          body.trackingNote !== undefined
+            ? await db.order.update({
+                where: { id: existing.id },
+                data: { trackingNote: body.trackingNote },
+              })
+            : paid;
+      } else {
+        o = await db.order.update({
+          where: { id: existing.id },
+          data: {
+            status: body.status,
+            ...(body.trackingNote !== undefined ? { trackingNote: body.trackingNote } : {}),
+          },
+        });
+        if (
+          existing.status === "PENDING_PAYMENT" &&
+          body.status === "CANCELLED" &&
+          existing.promoCodeUsed
+        ) {
+          await releasePromoSlot(existing.storeSlug, existing.promoCodeUsed);
+        }
+      }
+
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "ORDER_STATUS_UPDATED",
+        targetType: "Order",
+        targetId: o.id,
+        metadata: {
+          orderNumber: o.orderNumber,
+          previousStatus: existing.status,
+          newStatus: o.status,
+          trackingNote: body.trackingNote ?? null,
         },
       });
+
+      if (body.status === "DISPATCHED" || body.status === "DELIVERED" || body.status === "PROCESSING") {
+        void sendOrderStatusEmail({
+          email: o.customerEmail,
+          customerName: o.customerName,
+          orderNumber: o.orderNumber,
+          status: o.status,
+          trackingNote: o.trackingNote,
+        });
+      }
+
       return {
         id: o.id,
         orderNumber: o.orderNumber,
@@ -847,7 +975,7 @@ export async function registerAdminRoutes(app: FastifyInstance) {
   app.post(
     "/api/v1/admin/promo-codes",
     {
-      preHandler: [requireAdmin],
+      preHandler: [requireOwner],
       schema: {
         tags: ["Admin Promo Codes"],
         body: UpsertPromoCodeInputSchema,
@@ -871,6 +999,15 @@ export async function registerAdminRoutes(app: FastifyInstance) {
           isActive: body.isActive,
         },
       });
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "PROMO_CREATED",
+        targetType: "PromoCode",
+        targetId: created.id,
+        metadata: { code: created.code, type: created.type, value: created.value, maxUses: created.maxUses },
+      });
       return reply.status(201).send({
         id: created.id,
         code: created.code,
@@ -888,14 +1025,27 @@ export async function registerAdminRoutes(app: FastifyInstance) {
   app.delete(
     "/api/v1/admin/promo-codes/:id",
     {
-      preHandler: [requireAdmin],
+      preHandler: [requireOwner],
       schema: { tags: ["Admin Promo Codes"], params: z.object({ id: z.string() }) },
     },
     async (request, reply) => {
       const db = getDb();
       if (!db) return reply.status(503).send({ message: "Database not configured." });
       const { id } = request.params as { id: string };
-      await db.promoCode.delete({ where: { id } });
+      const existing = await db.promoCode.findFirst({
+        where: { id, storeSlug: brandConfig.storeSlug },
+      });
+      if (!existing) return reply.status(404).send({ message: "Promo code not found." });
+      await db.promoCode.delete({ where: { id: existing.id } });
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "PROMO_DELETED",
+        targetType: "PromoCode",
+        targetId: existing.id,
+        metadata: { code: existing.code },
+      });
       return reply.status(204).send();
     }
   );
@@ -970,6 +1120,41 @@ export async function registerAdminRoutes(app: FastifyInstance) {
       if (!db) return reply.status(503).send({ message: "Database not configured." });
 
       const body = UpdateStoreConfigInputSchema.parse(request.body);
+
+      // Guard exchange rates against extreme values that could collapse international prices
+      if (
+        body.usdExchangeRate < 100 ||
+        body.usdExchangeRate > 10000 ||
+        body.gbpExchangeRate < 100 ||
+        body.gbpExchangeRate > 15000
+      ) {
+        return reply.status(400).send({
+          message: "Exchange rates must be within valid bounds (USD: 100-10000, GBP: 100-15000).",
+        });
+      }
+
+      const existingConfig = await db.storeConfig.findUnique({
+        where: { storeSlug: brandConfig.storeSlug },
+      });
+
+      const ownerRestrictedChanged = existingConfig
+        ? body.defaultCurrency !== existingConfig.defaultCurrency ||
+          body.usdExchangeRate !== existingConfig.usdExchangeRate ||
+          body.gbpExchangeRate !== existingConfig.gbpExchangeRate ||
+          body.usdEnabled !== existingConfig.usdEnabled ||
+          body.gbpEnabled !== existingConfig.gbpEnabled ||
+          body.freeShippingThresholdMinor !== existingConfig.freeShippingThresholdMinor ||
+          (body.whatsappNumber ?? null) !== (existingConfig.whatsappNumber ?? null) ||
+          (body.supportEmail || null) !== (existingConfig.supportEmail ?? null)
+        : true;
+
+      if (ownerRestrictedChanged && request.user.role !== "OWNER") {
+        return reply.status(403).send({
+          message:
+            "Only store owners can modify currency, exchange rates, free-shipping thresholds, WhatsApp concierge, or support email.",
+        });
+      }
+
       const record = await db.storeConfig.upsert({
         where: { storeSlug: brandConfig.storeSlug },
         create: {
@@ -994,18 +1179,37 @@ export async function registerAdminRoutes(app: FastifyInstance) {
           tagline: body.tagline,
           logoUrl: body.logoUrl || null,
           announcementText: body.announcementText ?? null,
-          whatsappNumber: body.whatsappNumber ?? null,
-          supportEmail: body.supportEmail || null,
-          defaultCurrency: body.defaultCurrency,
-          usdExchangeRate: body.usdExchangeRate,
-          gbpExchangeRate: body.gbpExchangeRate,
-          usdEnabled: body.usdEnabled,
-          gbpEnabled: body.gbpEnabled,
-          freeShippingThresholdMinor: body.freeShippingThresholdMinor,
+          ...(request.user.role === "OWNER"
+            ? {
+                whatsappNumber: body.whatsappNumber ?? null,
+                supportEmail: body.supportEmail || null,
+                defaultCurrency: body.defaultCurrency,
+                usdExchangeRate: body.usdExchangeRate,
+                gbpExchangeRate: body.gbpExchangeRate,
+                usdEnabled: body.usdEnabled,
+                gbpEnabled: body.gbpEnabled,
+                freeShippingThresholdMinor: body.freeShippingThresholdMinor,
+              }
+            : {}),
           themePreset: body.themePreset,
           accentHex: body.accentHex ?? null,
         },
         include: { sections: { orderBy: { sortOrder: "asc" } } },
+      });
+
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "STORE_CONFIG_UPDATED",
+        targetType: "StoreConfig",
+        targetId: record.id,
+        metadata: {
+          ownerRestrictedChanged,
+          usdExchangeRate: record.usdExchangeRate,
+          gbpExchangeRate: record.gbpExchangeRate,
+          whatsappNumber: record.whatsappNumber,
+        },
       });
 
       return {
@@ -1161,7 +1365,7 @@ export async function registerAdminRoutes(app: FastifyInstance) {
   app.post(
     "/api/v1/admin/shipping-zones",
     {
-      preHandler: [requireAdmin],
+      preHandler: [requireOwner],
       schema: {
         tags: ["Admin Shipping"],
         body: UpsertShippingZoneInputSchema,
@@ -1176,6 +1380,15 @@ export async function registerAdminRoutes(app: FastifyInstance) {
       const created = await db.shippingZone.create({
         data: { storeSlug: brandConfig.storeSlug, ...body },
       });
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "SHIPPING_ZONE_CREATED",
+        targetType: "ShippingZone",
+        targetId: created.id,
+        metadata: { name: created.name, feeMinor: created.feeMinor },
+      });
       return reply.status(201).send(created);
     }
   );
@@ -1183,7 +1396,7 @@ export async function registerAdminRoutes(app: FastifyInstance) {
   app.put(
     "/api/v1/admin/shipping-zones/:id",
     {
-      preHandler: [requireAdmin],
+      preHandler: [requireOwner],
       schema: {
         tags: ["Admin Shipping"],
         params: z.object({ id: z.string() }),
@@ -1197,22 +1410,289 @@ export async function registerAdminRoutes(app: FastifyInstance) {
 
       const { id } = request.params as { id: string };
       const body = UpsertShippingZoneInputSchema.parse(request.body);
-      return db.shippingZone.update({ where: { id }, data: body });
+      const existing = await db.shippingZone.findFirst({
+        where: { id, storeSlug: brandConfig.storeSlug },
+      });
+      if (!existing) return reply.status(404).send({ message: "Shipping zone not found." });
+      const updated = await db.shippingZone.update({ where: { id: existing.id }, data: body });
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "SHIPPING_ZONE_UPDATED",
+        targetType: "ShippingZone",
+        targetId: updated.id,
+        metadata: { name: updated.name, feeMinor: updated.feeMinor },
+      });
+      return updated;
     }
   );
 
   app.delete(
     "/api/v1/admin/shipping-zones/:id",
     {
-      preHandler: [requireAdmin],
+      preHandler: [requireOwner],
       schema: { tags: ["Admin Shipping"], params: z.object({ id: z.string() }) },
     },
     async (request, reply) => {
       const db = getDb();
       if (!db) return reply.status(503).send({ message: "Database not configured." });
       const { id } = request.params as { id: string };
-      await db.shippingZone.delete({ where: { id } });
+      const existing = await db.shippingZone.findFirst({
+        where: { id, storeSlug: brandConfig.storeSlug },
+      });
+      if (!existing) return reply.status(404).send({ message: "Shipping zone not found." });
+      await db.shippingZone.delete({ where: { id: existing.id } });
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "SHIPPING_ZONE_DELETED",
+        targetType: "ShippingZone",
+        targetId: existing.id,
+        metadata: { name: existing.name },
+      });
       return reply.status(204).send();
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Staff Team & Invitations (Strictly OWNER only)
+  // ---------------------------------------------------------------------------
+  app.get(
+    "/api/v1/admin/staff",
+    {
+      preHandler: [requireOwner],
+      schema: {
+        tags: ["Admin Staff"],
+        response: {
+          200: z.object({
+            staff: z.array(AuthUserSchema),
+            invitations: z.array(StaffInvitationSchema),
+          }),
+          ...errorResponses,
+        },
+      },
+    },
+    async (_request, reply) => {
+      const db = getDb();
+      if (!db) return reply.status(503).send({ message: "Database not configured." });
+
+      const [staff, invitations] = await Promise.all([
+        db.user.findMany({
+          where: {
+            storeSlug: brandConfig.storeSlug,
+            role: { in: ["OWNER", "STAFF"] },
+            isActive: true,
+          },
+          orderBy: { createdAt: "asc" },
+        }),
+        db.staffInvitation.findMany({
+          where: { storeSlug: brandConfig.storeSlug, acceptedAt: null },
+          orderBy: { createdAt: "desc" },
+        }),
+      ]);
+
+      return {
+        staff: staff.map((u) => ({
+          id: u.id,
+          email: u.email,
+          fullName: u.fullName,
+          phone: u.phone,
+          role: u.role,
+        })),
+        // Never return invitation codes or hashes from listing endpoints
+        invitations: invitations.map((inv) => ({
+          id: inv.id,
+          email: inv.email,
+          role: inv.role,
+          expiresAt: inv.expiresAt.toISOString(),
+          acceptedAt: inv.acceptedAt ? inv.acceptedAt.toISOString() : null,
+          createdAt: inv.createdAt.toISOString(),
+        })),
+      };
+    }
+  );
+
+  app.post(
+    "/api/v1/admin/staff/invite",
+    {
+      preHandler: [requireOwner],
+      schema: {
+        tags: ["Admin Staff"],
+        body: StaffInviteInputSchema,
+        response: { 201: StaffInvitationSchema, ...errorResponses },
+      },
+    },
+    async (request, reply) => {
+      const db = getDb();
+      if (!db) return reply.status(503).send({ message: "Database not configured." });
+
+      const body = StaffInviteInputSchema.parse(request.body);
+      const email = body.email.trim().toLowerCase();
+      const rawToken = `SAL-${generateSecureToken(16)}`;
+      const tokenHash = hashToken(rawToken);
+
+      // Keep at most one active pending invitation per email
+      const [, inv] = await db.$transaction([
+        db.staffInvitation.deleteMany({
+          where: { storeSlug: brandConfig.storeSlug, email, acceptedAt: null },
+        }),
+        db.staffInvitation.create({
+          data: {
+            storeSlug: brandConfig.storeSlug,
+            email,
+            role: body.role,
+            token: tokenHash,
+            invitedBy: request.user.sub,
+            expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+          },
+        }),
+      ]);
+
+      await sendStaffInviteEmail({ email: inv.email, role: inv.role, token: rawToken });
+
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "STAFF_INVITED",
+        targetType: "StaffInvitation",
+        targetId: inv.id,
+        metadata: { invitedEmail: inv.email, role: inv.role },
+      });
+
+      // Return plaintext invite code once on creation (never stored or returned again)
+      return reply.status(201).send({
+        id: inv.id,
+        email: inv.email,
+        role: inv.role,
+        token: rawToken,
+        expiresAt: inv.expiresAt.toISOString(),
+        acceptedAt: null,
+        createdAt: inv.createdAt.toISOString(),
+      });
+    }
+  );
+
+  app.delete(
+    "/api/v1/admin/staff/invitations/:id",
+    {
+      preHandler: [requireOwner],
+      schema: { tags: ["Admin Staff"], params: z.object({ id: z.string() }) },
+    },
+    async (request, reply) => {
+      const db = getDb();
+      if (!db) return reply.status(503).send({ message: "Database not configured." });
+      const { id } = request.params as { id: string };
+      const existing = await db.staffInvitation.findFirst({
+        where: { id, storeSlug: brandConfig.storeSlug },
+      });
+      if (!existing) {
+        return reply.status(404).send({ message: "Invitation not found." });
+      }
+      await db.staffInvitation.delete({ where: { id: existing.id } });
+
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "STAFF_INVITE_REVOKED",
+        targetType: "StaffInvitation",
+        targetId: existing.id,
+        metadata: { invitedEmail: existing.email, role: existing.role },
+      });
+
+      return reply.status(204).send();
+    }
+  );
+
+  app.delete(
+    "/api/v1/admin/staff/:id",
+    {
+      preHandler: [requireOwner],
+      schema: { tags: ["Admin Staff"], params: z.object({ id: z.string() }) },
+    },
+    async (request, reply) => {
+      const db = getDb();
+      if (!db) return reply.status(503).send({ message: "Database not configured." });
+      const { id } = request.params as { id: string };
+
+      if (id === request.user.sub) {
+        return reply.status(400).send({ message: "You cannot deactivate your own owner account." });
+      }
+
+      const target = await db.user.findFirst({
+        where: { id, storeSlug: brandConfig.storeSlug, role: { in: ["OWNER", "STAFF"] } },
+      });
+      if (!target) {
+        return reply.status(404).send({ message: "Staff member not found." });
+      }
+
+      await db.user.update({
+        where: { id: target.id },
+        data: { isActive: false, tokenVersion: { increment: 1 } },
+      });
+
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "STAFF_DEACTIVATED",
+        targetType: "User",
+        targetId: target.id,
+        metadata: { email: target.email, role: target.role },
+      });
+
+      return reply.status(204).send();
+    }
+  );
+
+  app.get(
+    "/api/v1/admin/audit-logs",
+    {
+      preHandler: [requireOwner],
+      schema: {
+        tags: ["Admin Staff"],
+        response: {
+          200: z.object({
+            items: z.array(
+              z.object({
+                id: z.string(),
+                actorEmail: z.string(),
+                actorRole: z.string(),
+                action: z.string(),
+                targetType: z.string(),
+                targetId: z.string().nullable(),
+                metadata: z.unknown().optional(),
+                createdAt: z.string(),
+              })
+            ),
+          }),
+          ...errorResponses,
+        },
+      },
+    },
+    async (_request, reply) => {
+      const db = getDb();
+      if (!db) return reply.status(503).send({ message: "Database not configured." });
+      const logs = await db.auditLog.findMany({
+        where: { storeSlug: brandConfig.storeSlug },
+        orderBy: { createdAt: "desc" },
+        take: 100,
+      });
+      return {
+        items: logs.map((l) => ({
+          id: l.id,
+          actorEmail: l.actorEmail,
+          actorRole: l.actorRole,
+          action: l.action,
+          targetType: l.targetType,
+          targetId: l.targetId,
+          metadata: l.metadata ?? undefined,
+          createdAt: l.createdAt.toISOString(),
+        })),
+      };
     }
   );
 }

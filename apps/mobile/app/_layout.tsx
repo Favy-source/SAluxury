@@ -35,6 +35,8 @@ export default function RootLayout() {
             <Stack.Screen name="search" />
             <Stack.Screen name="admin/index" />
             <Stack.Screen name="admin/new-product" />
+            <Stack.Screen name="admin/orders" />
+            <Stack.Screen name="admin/product/[id]" />
           </Stack>
         </MobileStoreProvider>
       </QueryClientProvider>

@@ -1,0 +1,21 @@
+# Never leak secrets, git metadata, or local build artifacts into Docker images
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+.git
+.gitignore
+node_modules
+**/node_modules
+.next
+**/.next
+.turbo
+**/.turbo
+.expo
+**/.expo
+apps/api/uploads
+apps/api/dist
+*.log
+docs

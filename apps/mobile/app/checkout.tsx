@@ -68,7 +68,8 @@ export default function MobileCheckoutScreen() {
         items: bag.map((i) => ({ variantId: i.variantId, quantity: i.quantity })),
       });
       await Linking.openURL(res.authorizationUrl);
-      router.replace(`/order/${res.orderNumber}`);
+      const tokenQuery = res.trackingToken ? `?t=${encodeURIComponent(res.trackingToken)}` : "";
+      router.replace(`/order/${res.orderNumber}${tokenQuery}` as never);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not initialize payment.");
     } finally {

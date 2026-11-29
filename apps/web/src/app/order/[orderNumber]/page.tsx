@@ -1,10 +1,11 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import { CheckCircle2, Package, Truck, Home as HomeIcon } from "lucide-react";
 import type { OrderDetail } from "@saluxury/types";
+import { ApiError } from "@saluxury/api-client";
 import { brandConfig, formatMoney } from "@saluxury/brand-config";
 import { apiClient } from "@/lib/api";
 import { StorefrontChrome } from "@/components/StorefrontChrome";
@@ -32,6 +33,9 @@ function OrderTrackerContent() {
 
   const [order, setOrder] = useState<OrderDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [needsEmailVerification, setNeedsEmailVerification] = useState(false);
+  const [verifyEmail, setVerifyEmail] = useState("");
+  const [verifyingEmail, setVerifyingEmail] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -40,6 +44,14 @@ function OrderTrackerContent() {
     async function load() {
       const provider = searchParams.get("provider") as "paystack" | "stripe" | null;
       const reference = searchParams.get("reference") || searchParams.get("session_id");
+      let trackingToken = searchParams.get("t") || undefined;
+      if (!trackingToken && typeof window !== "undefined" && window.location.hash) {
+        const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+        trackingToken = hashParams.get("t") || undefined;
+        if (trackingToken) {
+          window.history.replaceState(null, "", window.location.pathname + window.location.search);
+        }
+      }
 
       try {
         if (provider && reference) {
@@ -49,12 +61,18 @@ function OrderTrackerContent() {
             clearBag();
           }
         } else if (params.orderNumber && params.orderNumber !== "verify") {
-          const fetched = await apiClient.getOrderByNumber(params.orderNumber);
+          const fetched = await apiClient.getOrderByNumber(params.orderNumber, {
+            trackingToken,
+          });
           if (active) setOrder(fetched);
         }
       } catch (err) {
         if (active) {
-          setError(err instanceof Error ? err.message : "Could not load order details.");
+          if (err instanceof ApiError && err.status === 401) {
+            setNeedsEmailVerification(true);
+          } else {
+            setError(err instanceof Error ? err.message : "Could not load order details.");
+          }
         }
       } finally {
         if (active) setLoading(false);
@@ -67,10 +85,68 @@ function OrderTrackerContent() {
     };
   }, [params.orderNumber, searchParams, clearBag]);
 
+  async function handleEmailVerify(e: FormEvent) {
+    e.preventDefault();
+    if (!params.orderNumber) return;
+    setError(null);
+    setVerifyingEmail(true);
+    try {
+      const fetched = await apiClient.getOrderByNumber(params.orderNumber, {
+        email: verifyEmail.trim(),
+      });
+      setOrder(fetched);
+      setNeedsEmailVerification(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Email did not match this order.");
+    } finally {
+      setVerifyingEmail(false);
+    }
+  }
+
   if (loading) {
     return (
       <div className="max-w-3xl mx-auto px-4 py-16">
         <div className="h-80 bg-brand-surface animate-pulse" />
+      </div>
+    );
+  }
+
+  if (needsEmailVerification && !order) {
+    return (
+      <div className="max-w-md mx-auto px-4 py-20 space-y-5">
+        <div className="text-center space-y-2">
+          <p className="text-[10px] tracking-editorial uppercase text-brand-muted">
+            Order {params.orderNumber}
+          </p>
+          <h1 className="font-display text-3xl font-normal">Verify your order email</h1>
+          <p className="text-xs text-brand-muted">
+            For your privacy, enter the email address used at checkout to view live order details.
+          </p>
+        </div>
+
+        {error && (
+          <div className="border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-900">
+            {error}
+          </div>
+        )}
+
+        <form onSubmit={handleEmailVerify} className="space-y-3">
+          <input
+            type="email"
+            required
+            value={verifyEmail}
+            onChange={(e) => setVerifyEmail(e.target.value)}
+            placeholder="you@example.com"
+            className="w-full min-h-[46px] border border-brand-border px-3.5 text-sm focus:outline-none focus:border-brand-ink"
+          />
+          <button
+            type="submit"
+            disabled={verifyingEmail}
+            className="w-full min-h-[46px] bg-brand-ink text-brand-onInk text-xs tracking-caps uppercase font-medium"
+          >
+            {verifyingEmail ? "Checking..." : "View Order"}
+          </button>
+        </form>
       </div>
     );
   }

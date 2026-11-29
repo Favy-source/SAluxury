@@ -10,8 +10,10 @@ import {
   ValidatePromoResponseSchema,
 } from "@saluxury/types";
 import { getDb } from "../db";
-import { requireAuth } from "../plugins/auth";
+import { env } from "../env";
+import { requireAuth, tryOptionalAuth } from "../plugins/auth";
 import { errorResponses } from "../utils/http";
+import { signOrderTrackingToken, verifyOrderTrackingToken } from "../utils/security";
 import {
   initializePaystackPayment,
   initializeStripeCheckout,
@@ -19,6 +21,7 @@ import {
   verifyPaystackWebhookSignature,
   verifyStripeSession,
 } from "../services/payments";
+import { sendOrderConfirmationEmail } from "../services/email";
 
 function serializeOrder(order: {
   id: string;
@@ -45,6 +48,7 @@ function serializeOrder(order: {
     | "DELIVERED"
     | "CANCELLED"
     | "REFUNDED";
+  stockShortage: boolean;
   trackingNote: string | null;
   createdAt: Date;
   items: Array<{
@@ -75,48 +79,194 @@ function serializeOrder(order: {
     paymentProvider: order.paymentProvider,
     paymentReference: order.paymentReference,
     status: order.status,
+    stockShortage: order.stockShortage,
     trackingNote: order.trackingNote,
     createdAt: order.createdAt.toISOString(),
     items: order.items,
   };
 }
 
-async function markOrderPaidAtomically(orderId: string) {
+/**
+ * Atomically reserves 1 promo usage slot at checkout initialization so concurrent
+ * checkouts can never over-redeem a capped (`maxUses`) promo code.
+ */
+export async function reservePromoSlot(
+  storeSlug: string,
+  code: string,
+  subtotalMinor: number
+): Promise<{
+  reserved: boolean;
+  discountMinor: number;
+  promoCode: string | null;
+}> {
+  const db = getDb();
+  if (!db) return { reserved: false, discountMinor: 0, promoCode: null };
+
+  const normalized = code.trim().toUpperCase();
+  const promo = await db.promoCode.findUnique({
+    where: { storeSlug_code: { storeSlug, code: normalized } },
+  });
+
+  if (
+    !promo ||
+    !promo.isActive ||
+    (promo.expiresAt && promo.expiresAt <= new Date()) ||
+    (promo.minOrderMinor && subtotalMinor < promo.minOrderMinor)
+  ) {
+    return { reserved: false, discountMinor: 0, promoCode: null };
+  }
+
+  const affected = await db.$executeRaw`
+    UPDATE "PromoCode"
+    SET "usedCount" = "usedCount" + 1
+    WHERE "storeSlug" = ${storeSlug}
+      AND "code" = ${promo.code}
+      AND "isActive" = true
+      AND ("expiresAt" IS NULL OR "expiresAt" > NOW())
+      AND ("maxUses" IS NULL OR "usedCount" < "maxUses")
+  `;
+
+  if (affected !== 1) {
+    return { reserved: false, discountMinor: 0, promoCode: null };
+  }
+
+  const discountMinor =
+    promo.type === "PERCENTAGE"
+      ? Math.min(subtotalMinor, Math.round((subtotalMinor * promo.value) / 100))
+      : Math.min(subtotalMinor, promo.value);
+
+  return { reserved: true, discountMinor, promoCode: promo.code };
+}
+
+/**
+ * Releases a previously reserved promo slot when checkout initialization fails
+ * or an unpaid order is cancelled.
+ */
+export async function releasePromoSlot(storeSlug: string, code: string) {
+  const db = getDb();
+  if (!db || !code) return;
+  try {
+    await db.$executeRaw`
+      UPDATE "PromoCode"
+      SET "usedCount" = GREATEST(0, "usedCount" - 1)
+      WHERE "storeSlug" = ${storeSlug}
+        AND "code" = ${code}
+    `;
+  } catch (err) {
+    console.error("[Checkout] Failed to release promo slot:", err);
+  }
+}
+
+/**
+ * Validates any client-supplied callbackUrl against an explicit allow-list
+ * (configured webAppUrl origin, corsOrigins, or mobile deep-link scheme `saluxury:`),
+ * eliminating open redirects after payment and fixing hardcoded localhost fallbacks.
+ */
+export function resolveSafeCallbackUrl(
+  rawCallbackUrl: string | undefined,
+  orderNumber: string
+): string | null {
+  const defaultUrl = `${env.webAppUrl}/order/${encodeURIComponent(orderNumber)}`;
+  if (!rawCallbackUrl) return defaultUrl;
+
+  try {
+    const parsed = new URL(rawCallbackUrl);
+    if (parsed.protocol === "saluxury:") {
+      return parsed.toString();
+    }
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return null;
+    }
+
+    const allowedOrigins = new Set<string>();
+    try {
+      allowedOrigins.add(new URL(env.webAppUrl).origin);
+    } catch {
+      // ignore invalid configured URL
+    }
+    for (const origin of env.corsOrigins) {
+      try {
+        allowedOrigins.add(new URL(origin).origin);
+      } catch {
+        // ignore invalid origin
+      }
+    }
+
+    if (!allowedOrigins.has(parsed.origin)) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export async function markOrderPaidAtomically(orderId: string) {
   const db = getDb();
   if (!db) return null;
 
   return db.$transaction(async (tx) => {
+    // Atomically claim the PENDING_PAYMENT -> PAID transition so concurrent webhook + verify calls
+    // can never double-deduct inventory or double-send confirmation emails.
+    const claimed = await tx.order.updateMany({
+      where: { id: orderId, status: "PENDING_PAYMENT" },
+      data: { status: "PAID" },
+    });
+
     const existing = await tx.order.findUnique({
       where: { id: orderId },
       include: { items: true },
     });
     if (!existing) return null;
 
-    if (existing.status === "PENDING_PAYMENT") {
-      for (const item of existing.items) {
-        if (item.variantId) {
-          await tx.variant.updateMany({
-            where: { id: item.variantId, stockQty: { gte: item.quantity } },
-            data: { stockQty: { decrement: item.quantity } },
-          });
-        }
-      }
-
-      if (existing.promoCodeUsed) {
-        await tx.promoCode.updateMany({
-          where: { storeSlug: existing.storeSlug, code: existing.promoCodeUsed },
-          data: { usedCount: { increment: 1 } },
-        });
-      }
-
-      return tx.order.update({
-        where: { id: orderId },
-        data: { status: "PAID" },
-        include: { items: true },
-      });
+    if (claimed.count !== 1) {
+      return existing;
     }
 
-    return existing;
+    let shortageDetected = false;
+    for (const item of existing.items) {
+      if (item.variantId) {
+        const decremented = await tx.variant.updateMany({
+          where: { id: item.variantId, stockQty: { gte: item.quantity } },
+          data: { stockQty: { decrement: item.quantity } },
+        });
+        if (decremented.count === 0) {
+          shortageDetected = true;
+          console.error(
+            `[Checkout] Stock shortage on paid order ${existing.orderNumber} for variant ${item.variantId} (qty ${item.quantity})`
+          );
+        }
+      }
+    }
+
+    const paidOrder = shortageDetected
+      ? await tx.order.update({
+          where: { id: orderId },
+          data: {
+            stockShortage: true,
+            trackingNote: existing.trackingNote
+              ? `${existing.trackingNote} [STOCK SHORTAGE — OWNER REVIEW REQUIRED]`
+              : "[STOCK SHORTAGE — OWNER REVIEW REQUIRED]",
+          },
+          include: { items: true },
+        })
+      : existing;
+
+    void sendOrderConfirmationEmail({
+      email: paidOrder.customerEmail,
+      customerName: paidOrder.customerName,
+      orderNumber: paidOrder.orderNumber,
+      totalMinor: paidOrder.totalMinor,
+      shippingZoneName: paidOrder.shippingZoneName,
+      items: paidOrder.items.map((i) => ({
+        productTitle: i.productTitle,
+        colorwayName: i.colorwayName,
+        size: i.size,
+        quantity: i.quantity,
+      })),
+    });
+
+    return paidOrder;
   });
 }
 
@@ -125,6 +275,9 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
   app.post(
     "/api/v1/checkout/validate-promo",
     {
+      config: {
+        rateLimit: { max: 20, timeWindow: "15 minutes" },
+      },
       schema: {
         tags: ["Checkout"],
         body: ValidatePromoInputSchema,
@@ -149,15 +302,25 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
         return { valid: false, code, discountMinor: 0, message: "This promo code has expired." };
       }
       if (promo.maxUses && promo.usedCount >= promo.maxUses) {
-        return { valid: false, code, discountMinor: 0, message: "This promo code usage limit was reached." };
+        return {
+          valid: false,
+          code,
+          discountMinor: 0,
+          message: "This promo code usage limit was reached.",
+        };
       }
       if (promo.minOrderMinor && body.subtotalMinor < promo.minOrderMinor) {
-        return { valid: false, code, discountMinor: 0, message: "Order subtotal does not meet promo minimum." };
+        return {
+          valid: false,
+          code,
+          discountMinor: 0,
+          message: "Order subtotal does not meet promo minimum.",
+        };
       }
 
       const discountMinor =
         promo.type === "PERCENTAGE"
-          ? Math.round((body.subtotalMinor * promo.value) / 100)
+          ? Math.min(body.subtotalMinor, Math.round((body.subtotalMinor * promo.value) / 100))
           : Math.min(body.subtotalMinor, promo.value);
 
       return {
@@ -176,6 +339,9 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
   app.post(
     "/api/v1/checkout/initialize",
     {
+      config: {
+        rateLimit: { max: 15, timeWindow: "15 minutes" },
+      },
       schema: {
         tags: ["Checkout"],
         body: CheckoutInitializeInputSchema,
@@ -188,17 +354,21 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
 
       const body = CheckoutInitializeInputSchema.parse(request.body);
 
-      // Optional signed-in user association
-      let userId: string | null = null;
-      try {
-        await request.jwtVerify();
-        userId = request.user.sub;
-      } catch {
-        // Guest checkout is supported
+      // Optional signed-in customer association (strictly verified against DB tokenVersion)
+      const session = await tryOptionalAuth(request, "customer");
+      const userId = session?.sub ?? null;
+
+      // Aggregate duplicate variantIds in the cart so a single item listed twice
+      // cannot bypass stockQty checks.
+      const aggregatedQuantities = new Map<string, number>();
+      for (const reqItem of body.items) {
+        aggregatedQuantities.set(
+          reqItem.variantId,
+          (aggregatedQuantities.get(reqItem.variantId) ?? 0) + reqItem.quantity
+        );
       }
 
-      // Fetch real variants from Supabase (never trust client-submitted prices)
-      const variantIds = body.items.map((i) => i.variantId);
+      const variantIds = Array.from(aggregatedQuantities.keys());
       const dbVariants = await db.variant.findMany({
         where: { id: { in: variantIds } },
         include: {
@@ -219,17 +389,21 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
         quantity: number;
       }> = [];
 
-      for (const reqItem of body.items) {
-        const v = variantMap.get(reqItem.variantId);
-        if (!v || v.colorway.product.status !== "PUBLISHED") {
+      for (const [variantId, quantity] of aggregatedQuantities.entries()) {
+        const v = variantMap.get(variantId);
+        if (
+          !v ||
+          v.colorway.product.storeSlug !== brandConfig.storeSlug ||
+          v.colorway.product.status !== "PUBLISHED"
+        ) {
           return reply.status(400).send({ message: "One or more items are no longer available." });
         }
-        if (v.stockQty < reqItem.quantity) {
+        if (v.stockQty < quantity) {
           return reply.status(400).send({
             message: `Only ${v.stockQty} left for ${v.colorway.product.title} (${v.colorway.name}, ${v.size}).`,
           });
         }
-        subtotalMinor += v.priceMinor * reqItem.quantity;
+        subtotalMinor += v.priceMinor * quantity;
         orderItemsData.push({
           variantId: v.id,
           productTitle: v.colorway.product.title,
@@ -237,13 +411,14 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
           size: v.size,
           sku: v.sku,
           unitPriceMinor: v.priceMinor,
-          quantity: reqItem.quantity,
+          quantity,
         });
       }
 
-      // Fetch real shipping zone & store config
       const [zone, storeConfig] = await Promise.all([
-        db.shippingZone.findUnique({ where: { id: body.shippingZoneId } }),
+        db.shippingZone.findFirst({
+          where: { id: body.shippingZoneId, storeSlug: brandConfig.storeSlug },
+        }),
         db.storeConfig.findUnique({ where: { storeSlug: brandConfig.storeSlug } }),
       ]);
 
@@ -251,45 +426,42 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
         return reply.status(400).send({ message: "Selected delivery zone is unavailable." });
       }
 
-      // Free shipping applies to domestic Lagos zones above threshold (not international DHL)
       const freeThreshold =
         storeConfig?.freeShippingThresholdMinor ?? brandConfig.commerce.freeShippingThresholdMinor;
       const isInternational = zone.regionCode.toUpperCase().includes("INTL");
       const shippingFeeMinor =
         !isInternational && subtotalMinor >= freeThreshold ? 0 : zone.feeMinor;
 
-      // Validate optional promo code
+      const orderNumber = `SAL-${crypto.randomBytes(5).toString("hex").toUpperCase()}`;
+      const reference = `${orderNumber}-${crypto.randomBytes(6).toString("hex")}`;
+      const normalizedEmail = body.customerEmail.trim().toLowerCase();
+      const trackingToken = signOrderTrackingToken(orderNumber, normalizedEmail);
+
+      const safeCallbackBase = resolveSafeCallbackUrl(body.callbackUrl, orderNumber);
+      if (!safeCallbackBase) {
+        return reply.status(400).send({
+          message: "Invalid callbackUrl. Redirect destination is not allow-listed.",
+        });
+      }
+
+      // Atomically reserve promo slot BEFORE calling payment gateway so concurrent
+      // checkouts can never over-redeem a capped (`maxUses`) promo code.
       let discountMinor = 0;
       let promoCodeUsed: string | null = null;
       if (body.promoCode?.trim()) {
-        const code = body.promoCode.trim().toUpperCase();
-        const promo = await db.promoCode.findUnique({
-          where: { storeSlug_code: { storeSlug: brandConfig.storeSlug, code } },
-        });
-        if (
-          promo &&
-          promo.isActive &&
-          (!promo.expiresAt || promo.expiresAt > new Date()) &&
-          (!promo.maxUses || promo.usedCount < promo.maxUses) &&
-          (!promo.minOrderMinor || subtotalMinor >= promo.minOrderMinor)
-        ) {
-          discountMinor =
-            promo.type === "PERCENTAGE"
-              ? Math.round((subtotalMinor * promo.value) / 100)
-              : Math.min(subtotalMinor, promo.value);
-          promoCodeUsed = promo.code;
+        const promoReservation = await reservePromoSlot(
+          brandConfig.storeSlug,
+          body.promoCode,
+          subtotalMinor
+        );
+        if (promoReservation.reserved) {
+          discountMinor = promoReservation.discountMinor;
+          promoCodeUsed = promoReservation.promoCode;
         }
       }
 
       const totalMinorNgn = Math.max(0, subtotalMinor - discountMinor + shippingFeeMinor);
-      const orderNumber = `SAL-${Date.now().toString().slice(-5)}${crypto
-        .randomBytes(1)
-        .toString("hex")
-        .toUpperCase()}`;
-      const reference = `${orderNumber}-${crypto.randomBytes(4).toString("hex")}`;
-
-      const defaultCallback =
-        body.callbackUrl || `http://localhost:3000/order/${encodeURIComponent(orderNumber)}`;
+      const separator = safeCallbackBase.includes("?") ? "&" : "?";
 
       let paymentInit: { authorizationUrl: string; reference: string };
       let chargeCurrency = "NGN";
@@ -305,66 +477,80 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
           chargeCurrency = targetCurrency;
           chargeAmountMinor = Math.max(50, Math.round(totalMinorNgn / rate));
 
+          // Do not pass trackingToken in payment gateway redirect URLs (prevents dashboard/log leaks);
+          // the return page verifies via session_id directly.
           paymentInit = await initializeStripeCheckout({
-            email: body.customerEmail,
+            email: normalizedEmail,
             currency: targetCurrency,
             amountMinor: chargeAmountMinor,
             orderNumber,
-            successUrl: `${defaultCallback}?provider=stripe&session_id={CHECKOUT_SESSION_ID}`,
-            cancelUrl: `http://localhost:3000/checkout`,
+            successUrl: `${safeCallbackBase}${separator}provider=stripe&session_id={CHECKOUT_SESSION_ID}`,
+            cancelUrl: `${env.webAppUrl}/checkout`,
           });
         } else {
           paymentInit = await initializePaystackPayment({
-            email: body.customerEmail,
+            email: normalizedEmail,
             amountMinorNgn: totalMinorNgn,
             reference,
-            callbackUrl: `${defaultCallback}?provider=paystack&reference=${encodeURIComponent(reference)}`,
+            callbackUrl: `${safeCallbackBase}${separator}provider=paystack&reference=${encodeURIComponent(reference)}`,
             metadata: { orderNumber, storeSlug: brandConfig.storeSlug },
           });
         }
       } catch (err) {
+        if (promoCodeUsed) {
+          await releasePromoSlot(brandConfig.storeSlug, promoCodeUsed);
+        }
         const message = err instanceof Error ? err.message : "Payment initialization failed.";
         return reply.status(503).send({ message });
       }
 
-      const order = await db.order.create({
-        data: {
-          storeSlug: brandConfig.storeSlug,
-          orderNumber,
-          userId,
-          customerEmail: body.customerEmail.trim().toLowerCase(),
-          customerName: `${body.customerFirstName.trim()} ${body.customerLastName.trim()}`.trim(),
-          customerPhone: body.customerPhone.trim(),
-          whatsappUpdates: body.whatsappUpdates,
-          shippingAddress: body.shippingAddress,
-          shippingZoneName: zone.name,
-          currency: chargeCurrency,
+      try {
+        const order = await db.order.create({
+          data: {
+            storeSlug: brandConfig.storeSlug,
+            orderNumber,
+            userId,
+            customerEmail: normalizedEmail,
+            customerName: `${body.customerFirstName.trim()} ${body.customerLastName.trim()}`.trim(),
+            customerPhone: body.customerPhone.trim(),
+            whatsappUpdates: body.whatsappUpdates,
+            shippingAddress: body.shippingAddress,
+            shippingZoneName: zone.name,
+            currency: chargeCurrency,
+            subtotalMinor,
+            discountMinor,
+            shippingFeeMinor,
+            totalMinor: totalMinorNgn,
+            chargedAmountMinor: chargeAmountMinor,
+            promoCodeUsed,
+            paymentProvider: body.paymentProvider,
+            paymentReference: paymentInit.reference,
+            status: "PENDING_PAYMENT",
+            items: {
+              create: orderItemsData,
+            },
+          },
+        });
+
+        return reply.status(201).send({
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          trackingToken,
+          paymentProvider: body.paymentProvider,
+          reference: paymentInit.reference,
+          authorizationUrl: paymentInit.authorizationUrl,
           subtotalMinor,
           discountMinor,
           shippingFeeMinor,
-          totalMinor: totalMinorNgn,
-          promoCodeUsed,
-          paymentProvider: body.paymentProvider,
-          paymentReference: paymentInit.reference,
-          status: "PENDING_PAYMENT",
-          items: {
-            create: orderItemsData,
-          },
-        },
-      });
-
-      return reply.status(201).send({
-        orderId: order.id,
-        orderNumber: order.orderNumber,
-        paymentProvider: body.paymentProvider,
-        reference: paymentInit.reference,
-        authorizationUrl: paymentInit.authorizationUrl,
-        subtotalMinor,
-        discountMinor,
-        shippingFeeMinor,
-        totalMinor: chargeAmountMinor,
-        currency: chargeCurrency,
-      });
+          totalMinor: chargeAmountMinor,
+          currency: chargeCurrency,
+        });
+      } catch (err) {
+        if (promoCodeUsed) {
+          await releasePromoSlot(brandConfig.storeSlug, promoCodeUsed);
+        }
+        throw err;
+      }
     }
   );
 
@@ -372,6 +558,9 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
   app.post(
     "/api/v1/checkout/verify",
     {
+      config: {
+        rateLimit: { max: 20, timeWindow: "15 minutes" },
+      },
       schema: {
         tags: ["Checkout"],
         body: z.object({
@@ -394,19 +583,37 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
         where: { paymentReference: reference },
         include: { items: true },
       });
-      if (!order) return reply.status(404).send({ message: "Order reference not found." });
+      if (!order || order.storeSlug !== brandConfig.storeSlug) {
+        return reply.status(404).send({ message: "Order reference not found." });
+      }
+
+      if (order.paymentProvider !== provider) {
+        return reply.status(400).send({ message: "Payment provider mismatch for this order." });
+      }
 
       if (order.status !== "PENDING_PAYMENT") {
         return serializeOrder(order);
       }
 
-      const check =
-        provider === "stripe"
-          ? await verifyStripeSession(reference)
-          : await verifyPaystackTransaction(reference);
-
-      if (!check.paid) {
-        return reply.status(400).send({ message: "Payment has not been confirmed yet." });
+      if (provider === "stripe") {
+        const expectedAmount = order.chargedAmountMinor;
+        if (expectedAmount === null || expectedAmount < 50) {
+          return reply.status(400).send({ message: "Order charge amount is missing." });
+        }
+        const check = await verifyStripeSession(reference);
+        if (
+          !check.paid ||
+          check.currency !== order.currency.toUpperCase() ||
+          check.amountMinor < expectedAmount
+        ) {
+          return reply.status(400).send({ message: "Payment has not been confirmed yet." });
+        }
+      } else {
+        const expectedAmount = order.chargedAmountMinor ?? order.totalMinor;
+        const check = await verifyPaystackTransaction(reference);
+        if (!check.paid || check.currency !== "NGN" || check.amountMinor < expectedAmount) {
+          return reply.status(400).send({ message: "Payment has not been confirmed yet." });
+        }
       }
 
       const updated = await markOrderPaidAtomically(order.id);
@@ -415,7 +622,7 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
     }
   );
 
-  // 4. Paystack Webhook (Server-to-server guaranteed confirmation)
+  // 4. Paystack Webhook (Server-to-server guaranteed confirmation using exact raw body bytes)
   app.post(
     "/api/v1/webhooks/paystack",
     {
@@ -423,14 +630,14 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       const signature = String(request.headers["x-paystack-signature"] ?? "");
-      const rawBody = JSON.stringify(request.body ?? {});
+      const rawBody = request.rawBody ?? "";
       if (!verifyPaystackWebhookSignature(rawBody, signature)) {
         return reply.status(401).send({ message: "Invalid webhook signature." });
       }
 
       const payload = request.body as {
         event?: string;
-        data?: { reference?: string };
+        data?: { reference?: string; amount?: number; currency?: string };
       };
 
       if (payload.event === "charge.success" && payload.data?.reference) {
@@ -439,7 +646,14 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
           const order = await db.order.findUnique({
             where: { paymentReference: payload.data.reference },
           });
-          if (order) {
+          const expectedAmount = order ? (order.chargedAmountMinor ?? order.totalMinor) : 0;
+          if (
+            order &&
+            order.storeSlug === brandConfig.storeSlug &&
+            order.paymentProvider === "paystack" &&
+            (payload.data.currency ?? "NGN").toUpperCase() === "NGN" &&
+            (payload.data.amount ?? 0) >= expectedAmount
+          ) {
             await markOrderPaidAtomically(order.id);
           }
         }
@@ -449,13 +663,22 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
     }
   );
 
-  // 5. Public Order Tracking by Order Number
+  // 5. Protected Order Tracking
+  // Access requires: staff session, matching order.userId (NEVER unverified registration email),
+  // a valid time-bounded HMAC tracking token (via X-Order-Token header), or matching X-Order-Email.
   app.get(
     "/api/v1/orders/:orderNumber",
     {
+      config: {
+        rateLimit: { max: 20, timeWindow: "15 minutes" },
+      },
       schema: {
         tags: ["Orders"],
         params: z.object({ orderNumber: z.string() }),
+        querystring: z.object({
+          email: z.string().email().optional(),
+          t: z.string().optional(),
+        }),
         response: { 200: OrderDetailSchema, ...errorResponses },
       },
     },
@@ -464,17 +687,54 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
       if (!db) return reply.status(503).send({ message: "Database not configured." });
 
       const { orderNumber } = request.params as { orderNumber: string };
+      const query = request.query as { email?: string; t?: string };
+      const headerToken =
+        typeof request.headers["x-order-token"] === "string"
+          ? request.headers["x-order-token"]
+          : undefined;
+      const headerEmail =
+        typeof request.headers["x-order-email"] === "string"
+          ? request.headers["x-order-email"]
+          : undefined;
+
+      const trackingToken = headerToken || query.t;
+      const providedEmail = headerEmail || query.email;
+
       const order = await db.order.findUnique({
         where: { orderNumber },
         include: { items: true },
       });
-      if (!order) return reply.status(404).send({ message: "Order not found." });
+      if (!order || order.storeSlug !== brandConfig.storeSlug) {
+        return reply.status(404).send({ message: "Order not found or verification failed." });
+      }
+
+      const session = await tryOptionalAuth(request);
+      const isStaff =
+        session?.aud === "admin" && (session.role === "OWNER" || session.role === "STAFF");
+      // Strictly match authenticated userId — NEVER match unverified session.email against guest orders
+      const isOrderOwner = Boolean(session && order.userId && session.sub === order.userId);
+      const hasValidTrackingToken = Boolean(
+        trackingToken &&
+          verifyOrderTrackingToken(trackingToken, order.orderNumber, order.customerEmail)
+      );
+      const hasMatchingEmail = Boolean(
+        providedEmail && providedEmail.trim().toLowerCase() === order.customerEmail.toLowerCase()
+      );
+
+      if (!isStaff && !isOrderOwner && !hasValidTrackingToken && !hasMatchingEmail) {
+        if (!providedEmail && !trackingToken) {
+          return reply.status(401).send({
+            message: "Please verify the email address used for this order to view details.",
+          });
+        }
+        return reply.status(404).send({ message: "Order not found or verification failed." });
+      }
 
       return serializeOrder(order);
     }
   );
 
-  // 6. Authenticated Customer Order History
+  // 6. Authenticated Customer Order History (strictly bound to userId — never exposes guest orders by email)
   app.get(
     "/api/v1/customer/orders",
     {
@@ -489,7 +749,10 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
       if (!db) return reply.status(503).send({ message: "Database not configured." });
 
       const orders = await db.order.findMany({
-        where: { storeSlug: brandConfig.storeSlug, userId: request.user.sub },
+        where: {
+          storeSlug: brandConfig.storeSlug,
+          userId: request.user.sub,
+        },
         include: { items: true },
         orderBy: { createdAt: "desc" },
       });

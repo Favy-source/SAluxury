@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { env } from "../env";
+import { safeEqual } from "../utils/security";
 
 export interface PaymentInitResult {
   authorizationUrl: string;
@@ -54,6 +55,7 @@ export async function initializePaystackPayment(params: {
 export async function verifyPaystackTransaction(reference: string): Promise<{
   paid: boolean;
   amountMinor: number;
+  currency: string;
 }> {
   if (!env.paystackSecretKey) {
     throw new Error("PAYSTACK_SECRET_KEY is not configured in .env.");
@@ -70,22 +72,23 @@ export async function verifyPaystackTransaction(reference: string): Promise<{
 
   const json = (await res.json()) as {
     status: boolean;
-    data?: { status: string; amount: number };
+    data?: { status: string; amount: number; currency?: string };
   };
 
   return {
     paid: Boolean(res.ok && json.status && json.data?.status === "success"),
     amountMinor: json.data?.amount ?? 0,
+    currency: (json.data?.currency ?? "NGN").toUpperCase(),
   };
 }
 
 export function verifyPaystackWebhookSignature(rawBody: string, signature: string): boolean {
-  if (!env.paystackSecretKey || !signature) return false;
+  if (!env.paystackSecretKey || !signature || !rawBody) return false;
   const computed = crypto
     .createHmac("sha512", env.paystackSecretKey)
-    .update(rawBody)
+    .update(rawBody, "utf8")
     .digest("hex");
-  return crypto.timingSafeEqual(Buffer.from(computed), Buffer.from(signature));
+  return safeEqual(computed, signature.trim().toLowerCase());
 }
 
 export async function initializeStripeCheckout(params: {
@@ -138,7 +141,11 @@ export async function initializeStripeCheckout(params: {
   };
 }
 
-export async function verifyStripeSession(sessionId: string): Promise<{ paid: boolean }> {
+export async function verifyStripeSession(sessionId: string): Promise<{
+  paid: boolean;
+  amountMinor: number;
+  currency: string;
+}> {
   if (!env.stripeSecretKey) {
     throw new Error("STRIPE_SECRET_KEY is not configured in .env.");
   }
@@ -149,6 +156,14 @@ export async function verifyStripeSession(sessionId: string): Promise<{ paid: bo
       headers: { Authorization: `Bearer ${env.stripeSecretKey}` },
     }
   );
-  const json = (await res.json()) as { payment_status?: string };
-  return { paid: Boolean(res.ok && json.payment_status === "paid") };
+  const json = (await res.json()) as {
+    payment_status?: string;
+    amount_total?: number;
+    currency?: string;
+  };
+  return {
+    paid: Boolean(res.ok && json.payment_status === "paid"),
+    amountMinor: json.amount_total ?? 0,
+    currency: (json.currency ?? "USD").toUpperCase(),
+  };
 }

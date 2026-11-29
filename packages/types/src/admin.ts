@@ -27,23 +27,68 @@ export type AuthStatus = z.infer<typeof AuthStatusSchema>;
 export const LoginInputSchema = z.object({
   email: z.string().min(3),
   password: z.string().min(6),
+  audience: z.enum(["customer", "admin"]).optional(),
 });
 export type LoginInput = z.infer<typeof LoginInputSchema>;
+
+const PhoneSchema = z
+  .string()
+  .trim()
+  .regex(/^[+0-9()\-\s]{7,20}$/, "Enter a valid phone number (digits only, no @)")
+  .optional()
+  .or(z.literal(""));
 
 export const RegisterCustomerInputSchema = z.object({
   firstName: z.string().min(1),
   lastName: z.string().min(1),
   email: z.string().email(),
-  phone: z.string().optional(),
+  phone: PhoneSchema,
   password: z.string().min(8),
 });
 export type RegisterCustomerInput = z.infer<typeof RegisterCustomerInputSchema>;
 
+export const StaffInviteInputSchema = z.object({
+  email: z.string().email(),
+  role: z.enum(["OWNER", "STAFF"]).default("STAFF"),
+});
+export type StaffInviteInput = z.infer<typeof StaffInviteInputSchema>;
+
+export const StaffInvitationSchema = z.object({
+  id: z.string(),
+  email: z.string().email(),
+  role: UserRoleSchema,
+  token: z.string().optional(),
+  expiresAt: z.string(),
+  acceptedAt: z.string().nullable().optional(),
+  createdAt: z.string(),
+});
+export type StaffInvitation = z.infer<typeof StaffInvitationSchema>;
+
+export const AcceptInviteInputSchema = z.object({
+  token: z.string().min(16),
+  fullName: z.string().min(2),
+  password: z.string().min(8),
+});
+export type AcceptInviteInput = z.infer<typeof AcceptInviteInputSchema>;
+
+export const ForgotPasswordInputSchema = z.object({
+  email: z.string().email(),
+});
+export type ForgotPasswordInput = z.infer<typeof ForgotPasswordInputSchema>;
+
+export const ResetPasswordInputSchema = z.object({
+  email: z.string().email(),
+  token: z.string().min(16),
+  newPassword: z.string().min(8),
+});
+export type ResetPasswordInput = z.infer<typeof ResetPasswordInputSchema>;
+
 export const BootstrapOwnerInputSchema = z.object({
+  setupToken: z.string().min(24, "Setup token must be at least 24 characters"),
   fullName: z.string().min(2),
   email: z.string().email(),
   password: z.string().min(8),
-  phone: z.string().optional(),
+  phone: PhoneSchema,
 });
 export type BootstrapOwnerInput = z.infer<typeof BootstrapOwnerInputSchema>;
 
@@ -171,15 +216,20 @@ export const PromoCodeSchema = z.object({
 });
 export type PromoCode = z.infer<typeof PromoCodeSchema>;
 
-export const UpsertPromoCodeInputSchema = z.object({
-  code: z.string().min(2),
-  type: z.enum(["PERCENTAGE", "FIXED_MINOR"]),
-  value: z.number().int().positive(),
-  minOrderMinor: z.number().int().nonnegative().nullable().optional(),
-  maxUses: z.number().int().positive().nullable().optional(),
-  expiresAt: z.string().nullable().optional(),
-  isActive: z.boolean().default(true),
-});
+export const UpsertPromoCodeInputSchema = z
+  .object({
+    code: z.string().min(2).max(40),
+    type: z.enum(["PERCENTAGE", "FIXED_MINOR"]),
+    value: z.number().int().positive(),
+    minOrderMinor: z.number().int().nonnegative().nullable().optional(),
+    maxUses: z.number().int().positive().nullable().optional(),
+    expiresAt: z.string().nullable().optional(),
+    isActive: z.boolean().default(true),
+  })
+  .refine((data) => data.type !== "PERCENTAGE" || data.value <= 100, {
+    message: "Percentage discount cannot exceed 100%",
+    path: ["value"],
+  });
 export type UpsertPromoCodeInput = z.infer<typeof UpsertPromoCodeInputSchema>;
 
 export const UploadMediaResponseSchema = z.object({

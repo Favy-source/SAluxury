@@ -1,0 +1,53 @@
+name: CI — Typecheck, Test & Production Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify Monorepo (API, Web, Admin, Mobile)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.13.1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Generate Prisma Client
+        run: pnpm db:generate
+
+      - name: Typecheck all 8 apps & packages
+        run: npx turbo run typecheck --concurrency=2 --ui=stream
+
+      - name: Run API automated tests
+        env:
+          DATABASE_URL: ""
+          JWT_SECRET: "ci-test-only-secret-0123456789abcdef0123456789abcdef0123456789ab"
+        run: pnpm test
+
+      - name: Production build (API, Web Storefront, Admin Studio)
+        env:
+          NEXT_PUBLIC_API_URL: "https://api.saluxury.com"
+        run: |
+          pnpm --filter @saluxury/api build
+          pnpm --filter @saluxury/web build
+          pnpm --filter @saluxury/admin build

@@ -36,27 +36,48 @@ const NAV_ITEMS = [
 ];
 
 function AuthGate() {
-  const { authStatus, login, bootstrapOwner } = useAdminAuth();
+  const { authStatus, login, bootstrapOwner, acceptInvite } = useAdminAuth();
   const isBootstrapMode = authStatus?.databaseConfigured && !authStatus.hasOwner;
 
+  const [mode, setMode] = useState<"signin" | "invite" | "forgot" | "reset">("signin");
+  const [setupToken, setSetupToken] = useState("");
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [tokenInput, setTokenInput] = useState("");
+  const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    setNotice(null);
     setSubmitting(true);
     try {
       if (isBootstrapMode) {
-        await bootstrapOwner({ fullName, email, password });
+        await bootstrapOwner({ setupToken: setupToken.trim(), fullName, email, password });
+      } else if (mode === "invite") {
+        await acceptInvite({ token: tokenInput.trim(), fullName: fullName.trim(), password });
+      } else if (mode === "forgot") {
+        const res = await apiClient.forgotPassword({ email: email.trim() });
+        setNotice(res.message);
+        setMode("reset");
+      } else if (mode === "reset") {
+        const res = await apiClient.resetPassword({
+          email: email.trim(),
+          token: tokenInput.trim(),
+          newPassword: password,
+        });
+        setNotice(res.message);
+        setPassword("");
+        setTokenInput("");
+        setMode("signin");
       } else {
         await login({ email, password });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Authentication failed.");
+      setError(err instanceof Error ? err.message : "Request failed.");
     } finally {
       setSubmitting(false);
     }
@@ -64,7 +85,6 @@ function AuthGate() {
 
   return (
     <div className="min-h-screen bg-brand-surface flex flex-col items-center justify-center p-4 sm:p-6">
-      {/* Centered Wordmark Above Card (Matches SA Luxury Mockups (3) Page 4) */}
       <div className="text-center mb-7">
         <p className="font-display text-2xl sm:text-3xl tracking-[0.26em] uppercase text-brand-ink">
           {brandConfig.name}
@@ -75,12 +95,26 @@ function AuthGate() {
       <div className="w-full max-w-md bg-brand-canvas border border-brand-border p-6 sm:p-9 space-y-5">
         <div className="space-y-1">
           <h1 className="text-xl font-medium text-brand-ink">
-            {isBootstrapMode ? "Create store owner account" : "Sign in"}
+            {isBootstrapMode
+              ? "Create store owner account"
+              : mode === "invite"
+                ? "Accept staff invitation"
+                : mode === "forgot"
+                  ? "Reset password"
+                  : mode === "reset"
+                    ? "Enter reset code"
+                    : "Sign in"}
           </h1>
           <p className="text-xs text-brand-muted">
             {isBootstrapMode
               ? "First-time setup for the owner of this store."
-              : "For owners and staff of this store."}
+              : mode === "invite"
+                ? "Enter the invitation code sent by your store owner."
+                  : mode === "forgot"
+                    ? "We'll email a secure reset code to your work email."
+                    : mode === "reset"
+                      ? "Enter your work email, reset code, and new password."
+                      : "For owners and staff of this store."}
           </p>
         </div>
 
@@ -93,6 +127,12 @@ function AuthGate() {
           </div>
         )}
 
+        {notice && (
+          <div className="border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs text-emerald-950">
+            {notice}
+          </div>
+        )}
+
         {error && (
           <div className="border border-red-300 bg-red-50 px-4 py-3 text-xs text-red-900">
             {error}
@@ -101,6 +141,36 @@ function AuthGate() {
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {isBootstrapMode && (
+            <div className="space-y-1.5">
+              <label className="block text-xs text-brand-ink">One-time Setup Token</label>
+              <input
+                type="password"
+                required
+                value={setupToken}
+                onChange={(e) => setSetupToken(e.target.value)}
+                placeholder="Matches SETUP_TOKEN in server env"
+                className="w-full min-h-[44px] border border-brand-border px-3.5 text-sm font-mono focus:outline-none focus:border-brand-ink"
+              />
+            </div>
+          )}
+
+          {!isBootstrapMode && (mode === "invite" || mode === "reset") && (
+            <div className="space-y-1.5">
+              <label className="block text-xs text-brand-ink">
+                {mode === "invite" ? "Invitation code" : "Reset code"}
+              </label>
+              <input
+                type="text"
+                required
+                value={tokenInput}
+                onChange={(e) => setTokenInput(e.target.value)}
+                placeholder={mode === "invite" ? "Paste invitation code" : "Paste reset code from email"}
+                className="w-full min-h-[44px] border border-brand-border px-3.5 text-sm font-mono focus:outline-none focus:border-brand-ink"
+              />
+            </div>
+          )}
+
+          {(isBootstrapMode || mode === "invite") && (
             <div className="space-y-1.5">
               <label className="block text-xs text-brand-ink">Full name</label>
               <input
@@ -114,44 +184,96 @@ function AuthGate() {
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <label className="block text-xs text-brand-ink">Work email</label>
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="owner@saluxury.com"
-              className="w-full min-h-[44px] border border-brand-border px-3.5 py-2.5 text-sm bg-brand-canvas focus:outline-none focus:border-brand-ink"
-            />
-          </div>
+          {(isBootstrapMode || mode === "signin" || mode === "forgot" || mode === "reset") && (
+            <div className="space-y-1.5">
+              <label className="block text-xs text-brand-ink">Work email</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="owner@saluxury.com"
+                className="w-full min-h-[44px] border border-brand-border px-3.5 py-2.5 text-sm bg-brand-canvas focus:outline-none focus:border-brand-ink"
+              />
+            </div>
+          )}
 
-          <div className="space-y-1.5">
-            <label className="block text-xs text-brand-ink">Password</label>
-            <input
-              type="password"
-              required
-              minLength={isBootstrapMode ? 8 : 6}
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder={isBootstrapMode ? "Minimum 8 characters" : ""}
-              className="w-full min-h-[44px] border border-brand-border px-3.5 py-2.5 text-sm bg-brand-canvas focus:outline-none focus:border-brand-ink"
-            />
-          </div>
+          {(isBootstrapMode || mode === "signin" || mode === "invite" || mode === "reset") && (
+            <div className="space-y-1.5">
+              <label className="block text-xs text-brand-ink">
+                {mode === "reset" ? "New password" : "Password"}
+              </label>
+              <input
+                type="password"
+                required
+                minLength={mode === "signin" ? 6 : 8}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={mode === "signin" ? "" : "Minimum 8 characters"}
+                className="w-full min-h-[44px] border border-brand-border px-3.5 py-2.5 text-sm bg-brand-canvas focus:outline-none focus:border-brand-ink"
+              />
+            </div>
+          )}
 
           <button
             type="submit"
             disabled={submitting}
             className="w-full min-h-[46px] bg-brand-ink text-brand-onInk text-xs font-medium hover:opacity-90 disabled:opacity-50 transition-opacity"
           >
-            {submitting ? "Please wait..." : isBootstrapMode ? "Create Owner & Continue" : "Continue"}
+            {submitting
+              ? "Please wait..."
+              : isBootstrapMode
+                ? "Create Owner & Continue"
+                : mode === "invite"
+                  ? "Join Admin Studio"
+                  : mode === "forgot"
+                    ? "Send Reset Code"
+                    : mode === "reset"
+                      ? "Update Password"
+                      : "Continue"}
           </button>
         </form>
 
         {!isBootstrapMode && (
           <div className="flex items-center justify-between pt-2 text-xs text-brand-muted">
-            <span className="underline">Forgot password?</span>
-            <span className="underline">I have an invitation</span>
+            {mode === "signin" ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setNotice(null);
+                    setMode("forgot");
+                  }}
+                  className="underline hover:text-brand-ink"
+                >
+                  Forgot password?
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setError(null);
+                    setNotice(null);
+                    setMode("invite");
+                  }}
+                  className="underline hover:text-brand-ink"
+                >
+                  I have an invitation
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setNotice(null);
+                  setMode("signin");
+                }}
+                className="underline hover:text-brand-ink"
+              >
+                Back to sign in
+              </button>
+            )}
           </div>
         )}
       </div>

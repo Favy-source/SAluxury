@@ -2,8 +2,16 @@ import { PrismaClient } from "@prisma/client";
 import { env } from "./env";
 
 let prismaInstance: PrismaClient | null = null;
+let testDbOverride: PrismaClient | null = null;
+
+export function setDbForTests(mockDb: PrismaClient | null) {
+  testDbOverride = mockDb;
+}
 
 export function getDb(): PrismaClient | null {
+  if (testDbOverride) {
+    return testDbOverride;
+  }
   if (!env.databaseUrl) {
     return null;
   }
