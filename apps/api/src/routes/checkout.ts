@@ -478,7 +478,7 @@ export async function markOrderPaidAtomically(orderId: string) {
       shortageDetected,
       recoveredLatePayment,
     };
-  });
+  }, { timeout: 15000 });
 
   if (!txResult) return null;
 
