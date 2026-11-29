@@ -105,6 +105,40 @@ export function hasValidCsrfProof(request: FastifyRequest): boolean {
   return true;
 }
 
+function getAdminOrigin(): string | null {
+  try {
+    return new URL(env.adminAppUrl).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Ensures admin session cookies can NEVER be used from the customer storefront origin
+ * (or any non-admin origin), even for GET reads—blocking storefront XSS from reaching admin APIs.
+ */
+function hasValidAdminCookieOrigin(request: FastifyRequest): boolean {
+  const adminOrigin = getAdminOrigin();
+  if (!adminOrigin) return false;
+
+  const originHeader = request.headers.origin;
+  if (typeof originHeader === "string" && originHeader.length > 0) {
+    return originHeader === adminOrigin;
+  }
+
+  const refererHeader = request.headers.referer;
+  if (typeof refererHeader === "string" && refererHeader.length > 0) {
+    try {
+      return new URL(refererHeader).origin === adminOrigin;
+    } catch {
+      return false;
+    }
+  }
+
+  // Same-origin non-browser or direct test calls without Origin/Referer
+  return true;
+}
+
 /**
  * Verifies the JWT signature + audience AND checks the live database record to ensure the user
  * is still active, belongs to this store, and has a matching tokenVersion.
@@ -118,8 +152,17 @@ async function verifyAndHydrateSession(
     return { ok: false, status: 401, message: "Authentication required." };
   }
 
-  if (extracted.source === "cookie" && !hasValidCsrfProof(request)) {
-    return { ok: false, status: 403, message: "CSRF verification failed." };
+  if (extracted.source === "cookie") {
+    if (audience === "admin" && !hasValidAdminCookieOrigin(request)) {
+      return {
+        ok: false,
+        status: 403,
+        message: "Admin session cookie is restricted to the Admin Studio origin.",
+      };
+    }
+    if (!hasValidCsrfProof(request)) {
+      return { ok: false, status: 403, message: "CSRF verification failed." };
+    }
   }
 
   let payload: JwtPayload;

@@ -31,7 +31,11 @@ import { sendOrderStatusEmail, sendStaffInviteEmail } from "../services/email";
 import { slugify } from "../utils/slug";
 import { errorResponses } from "../utils/http";
 import { generateSecureToken, hashToken, writeAuditLog } from "../utils/security";
-import { markOrderPaidAtomically, releasePromoSlot } from "./checkout";
+import {
+  expireStalePendingOrders,
+  markOrderPaidAtomically,
+  releasePromoSlot,
+} from "./checkout";
 
 function serializeProduct(p: {
   id: string;
@@ -828,6 +832,7 @@ export async function registerAdminRoutes(app: FastifyInstance) {
       }
 
       let o = existing;
+      let restocked = false;
       if (existing.status === "PENDING_PAYMENT" && body.status === "PAID") {
         const paid = await markOrderPaidAtomically(existing.id);
         if (!paid) return reply.status(404).send({ message: "Order not found." });
@@ -839,13 +844,60 @@ export async function registerAdminRoutes(app: FastifyInstance) {
               })
             : paid;
       } else {
-        o = await db.order.update({
-          where: { id: existing.id },
-          data: {
-            status: body.status,
-            ...(body.trackingNote !== undefined ? { trackingNote: body.trackingNote } : {}),
-          },
+        // Atomic conditional status transition prevents a cancel-vs-webhook race
+        const transitionResult = await db.$transaction(async (tx) => {
+          const updatedCount = await tx.order.updateMany({
+            where: {
+              id: existing.id,
+              storeSlug: brandConfig.storeSlug,
+              status: existing.status,
+            },
+            data: {
+              status: body.status,
+              ...(body.trackingNote !== undefined ? { trackingNote: body.trackingNote } : {}),
+            },
+          });
+          if (updatedCount.count !== 1) {
+            return { conflict: true as const };
+          }
+
+          // When an OWNER cancels an already-paid/processing order, restore ONLY items whose
+          // stock was actually deducted (preventing stock inflation on shortage orders).
+          let didRestock = false;
+          if (
+            (existing.status === "PAID" || existing.status === "PROCESSING") &&
+            body.status === "CANCELLED"
+          ) {
+            const items = await tx.orderItem.findMany({
+              where: { orderId: existing.id, stockDeducted: true },
+            });
+            for (const item of items) {
+              if (item.variantId) {
+                await tx.variant.updateMany({
+                  where: { id: item.variantId },
+                  data: { stockQty: { increment: item.quantity } },
+                });
+                await tx.orderItem.update({
+                  where: { id: item.id },
+                  data: { stockDeducted: false },
+                });
+                didRestock = true;
+              }
+            }
+          }
+
+          const fresh = await tx.order.findUnique({ where: { id: existing.id } });
+          return { conflict: false as const, order: fresh!, didRestock };
         });
+
+        if (transitionResult.conflict) {
+          return reply.status(409).send({
+            message: "Order status changed concurrently. Please refresh and try again.",
+          });
+        }
+        o = transitionResult.order;
+        restocked = transitionResult.didRestock;
+
         if (
           existing.status === "PENDING_PAYMENT" &&
           body.status === "CANCELLED" &&
@@ -866,6 +918,7 @@ export async function registerAdminRoutes(app: FastifyInstance) {
           orderNumber: o.orderNumber,
           previousStatus: existing.status,
           newStatus: o.status,
+          restocked,
           trackingNote: body.trackingNote ?? null,
         },
       });
@@ -1206,6 +1259,8 @@ export async function registerAdminRoutes(app: FastifyInstance) {
         targetId: record.id,
         metadata: {
           ownerRestrictedChanged,
+          announcementText: record.announcementText,
+          logoUrl: record.logoUrl,
           usdExchangeRate: record.usdExchangeRate,
           gbpExchangeRate: record.gbpExchangeRate,
           whatsappNumber: record.whatsappNumber,
@@ -1266,9 +1321,9 @@ export async function registerAdminRoutes(app: FastifyInstance) {
           title: body.title,
           subtitle: body.subtitle ?? null,
           ctaLabel: body.ctaLabel ?? null,
-          ctaHref: body.ctaHref ?? null,
+          ctaHref: body.ctaHref || null,
           secondaryCtaLabel: body.secondaryCtaLabel ?? null,
-          secondaryCtaHref: body.secondaryCtaHref ?? null,
+          secondaryCtaHref: body.secondaryCtaHref || null,
           textTheme: body.textTheme,
           desktopImageUrl: body.desktopImageUrl || null,
           mobileImageUrl: body.mobileImageUrl || null,
@@ -1276,6 +1331,19 @@ export async function registerAdminRoutes(app: FastifyInstance) {
           endsAt: body.endsAt ? new Date(body.endsAt) : null,
           sortOrder: body.sortOrder,
           isActive: body.isActive,
+        },
+      });
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "STOREFRONT_SECTION_CREATED",
+        targetType: "StorefrontSection",
+        targetId: section.id,
+        metadata: {
+          title: section.title,
+          ctaHref: section.ctaHref,
+          secondaryCtaHref: section.secondaryCtaHref,
         },
       });
       return reply.status(201).send(serializeSection(section));
@@ -1307,9 +1375,9 @@ export async function registerAdminRoutes(app: FastifyInstance) {
           title: body.title,
           subtitle: body.subtitle ?? null,
           ctaLabel: body.ctaLabel ?? null,
-          ctaHref: body.ctaHref ?? null,
+          ctaHref: body.ctaHref || null,
           secondaryCtaLabel: body.secondaryCtaLabel ?? null,
-          secondaryCtaHref: body.secondaryCtaHref ?? null,
+          secondaryCtaHref: body.secondaryCtaHref || null,
           textTheme: body.textTheme,
           desktopImageUrl: body.desktopImageUrl || null,
           mobileImageUrl: body.mobileImageUrl || null,
@@ -1317,6 +1385,19 @@ export async function registerAdminRoutes(app: FastifyInstance) {
           endsAt: body.endsAt ? new Date(body.endsAt) : null,
           sortOrder: body.sortOrder,
           isActive: body.isActive,
+        },
+      });
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "STOREFRONT_SECTION_UPDATED",
+        targetType: "StorefrontSection",
+        targetId: updated.id,
+        metadata: {
+          title: updated.title,
+          ctaHref: updated.ctaHref,
+          secondaryCtaHref: updated.secondaryCtaHref,
         },
       });
       return serializeSection(updated);
@@ -1333,8 +1414,36 @@ export async function registerAdminRoutes(app: FastifyInstance) {
       const db = getDb();
       if (!db) return reply.status(503).send({ message: "Database not configured." });
       const { id } = request.params as { id: string };
+      const existing = await db.storefrontSection.findUnique({ where: { id } });
+      if (!existing) return reply.status(404).send({ message: "Section not found." });
       await db.storefrontSection.delete({ where: { id } });
+      void writeAuditLog({
+        actorId: request.user.sub,
+        actorEmail: request.user.email,
+        actorRole: request.user.role,
+        action: "STOREFRONT_SECTION_DELETED",
+        targetType: "StorefrontSection",
+        targetId: existing.id,
+        metadata: { title: existing.title },
+      });
       return reply.status(204).send();
+    }
+  );
+
+  app.post(
+    "/api/v1/admin/orders/expire-stale",
+    {
+      preHandler: [requireOwner],
+      schema: {
+        tags: ["Admin Orders"],
+        response: {
+          200: z.object({ expiredCount: z.number().int(), releasedPromos: z.number().int() }),
+          ...errorResponses,
+        },
+      },
+    },
+    async () => {
+      return expireStalePendingOrders(180);
     }
   );
 

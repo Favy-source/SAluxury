@@ -13,7 +13,7 @@ import { getDb } from "../db";
 import { env } from "../env";
 import { requireAuth, tryOptionalAuth } from "../plugins/auth";
 import { errorResponses } from "../utils/http";
-import { signOrderTrackingToken, verifyOrderTrackingToken } from "../utils/security";
+import { signOrderTrackingToken, verifyOrderTrackingToken, writeAuditLog } from "../utils/security";
 import {
   initializePaystackPayment,
   initializeStripeCheckout,
@@ -21,7 +21,10 @@ import {
   verifyPaystackWebhookSignature,
   verifyStripeSession,
 } from "../services/payments";
-import { sendOrderConfirmationEmail } from "../services/email";
+import {
+  sendLatePaymentOwnerAlertEmail,
+  sendOrderConfirmationEmail,
+} from "../services/email";
 
 function serializeOrder(order: {
   id: string;
@@ -158,6 +161,56 @@ export async function releasePromoSlot(storeSlug: string, code: string) {
 }
 
 /**
+ * Cancels abandoned `PENDING_PAYMENT` orders older than `staleMinutes` (default 180 min = 3 hrs,
+ * strictly longer than Stripe's 2-hour session expiry) and releases their reserved promo slots.
+ * The atomic status check prevents clashing with an in-flight payment confirmation, and
+ * `autoExpiredAt` marks the order so any late payment arriving afterward (e.g. slow Paystack
+ * bank transfer/USSD) is still recovered to PAID and alerts the owner in `markOrderPaidAtomically`.
+ */
+export async function expireStalePendingOrders(staleMinutes = 180): Promise<{
+  expiredCount: number;
+  releasedPromos: number;
+}> {
+  const db = getDb();
+  if (!db) return { expiredCount: 0, releasedPromos: 0 };
+
+  const cutoff = new Date(Date.now() - staleMinutes * 60 * 1000);
+  const staleOrders = await db.order.findMany({
+    where: {
+      storeSlug: brandConfig.storeSlug,
+      status: "PENDING_PAYMENT",
+      createdAt: { lt: cutoff },
+    },
+    select: { id: true, storeSlug: true, promoCodeUsed: true },
+    take: 100,
+  });
+
+  let expiredCount = 0;
+  let releasedPromos = 0;
+  const now = new Date();
+
+  for (const ord of staleOrders) {
+    const res = await db.order.updateMany({
+      where: { id: ord.id, status: "PENDING_PAYMENT" },
+      data: {
+        status: "CANCELLED",
+        autoExpiredAt: now,
+        trackingNote: "Automatically cancelled after payment timeout.",
+      },
+    });
+    if (res.count === 1) {
+      expiredCount += 1;
+      if (ord.promoCodeUsed) {
+        await releasePromoSlot(ord.storeSlug, ord.promoCodeUsed);
+        releasedPromos += 1;
+      }
+    }
+  }
+
+  return { expiredCount, releasedPromos };
+}
+
+/**
  * Validates any client-supplied callbackUrl against an explicit allow-list
  * (configured webAppUrl origin, corsOrigins, or mobile deep-link scheme `saluxury:`),
  * eliminating open redirects after payment and fixing hardcoded localhost fallbacks.
@@ -206,12 +259,27 @@ export async function markOrderPaidAtomically(orderId: string) {
   if (!db) return null;
 
   return db.$transaction(async (tx) => {
-    // Atomically claim the PENDING_PAYMENT -> PAID transition so concurrent webhook + verify calls
-    // can never double-deduct inventory or double-send confirmation emails.
-    const claimed = await tx.order.updateMany({
+    const paidAt = new Date();
+
+    // First try claiming normal PENDING_PAYMENT -> PAID atomically.
+    const claimedPending = await tx.order.updateMany({
       where: { id: orderId, status: "PENDING_PAYMENT" },
-      data: { status: "PAID" },
+      data: { status: "PAID", paidAt },
     });
+
+    // If not pending, check whether this order was auto-expired by timeout and paid late
+    // (e.g. delayed Paystack bank transfer / USSD): recover it to PAID so a charged customer
+    // is never silently lost!
+    let recoveredLatePayment = false;
+    if (claimedPending.count !== 1) {
+      const claimedAutoExpired = await tx.order.updateMany({
+        where: { id: orderId, status: "CANCELLED", autoExpiredAt: { not: null } },
+        data: { status: "PAID", paidAt },
+      });
+      if (claimedAutoExpired.count === 1) {
+        recoveredLatePayment = true;
+      }
+    }
 
     const existing = await tx.order.findUnique({
       where: { id: orderId },
@@ -219,7 +287,7 @@ export async function markOrderPaidAtomically(orderId: string) {
     });
     if (!existing) return null;
 
-    if (claimed.count !== 1) {
+    if (claimedPending.count !== 1 && !recoveredLatePayment) {
       return existing;
     }
 
@@ -230,7 +298,12 @@ export async function markOrderPaidAtomically(orderId: string) {
           where: { id: item.variantId, stockQty: { gte: item.quantity } },
           data: { stockQty: { decrement: item.quantity } },
         });
-        if (decremented.count === 0) {
+        if (decremented.count === 1) {
+          await tx.orderItem.update({
+            where: { id: item.id },
+            data: { stockDeducted: true },
+          });
+        } else {
           shortageDetected = true;
           console.error(
             `[Checkout] Stock shortage on paid order ${existing.orderNumber} for variant ${item.variantId} (qty ${item.quantity})`
@@ -239,18 +312,61 @@ export async function markOrderPaidAtomically(orderId: string) {
       }
     }
 
-    const paidOrder = shortageDetected
-      ? await tx.order.update({
-          where: { id: orderId },
-          data: {
-            stockShortage: true,
-            trackingNote: existing.trackingNote
-              ? `${existing.trackingNote} [STOCK SHORTAGE — OWNER REVIEW REQUIRED]`
-              : "[STOCK SHORTAGE — OWNER REVIEW REQUIRED]",
-          },
-          include: { items: true },
-        })
-      : existing;
+    // If the order had been auto-expired, its promo slot was released; re-record usage cleanly
+    if (recoveredLatePayment && existing.promoCodeUsed) {
+      await tx.$executeRaw`
+        UPDATE "PromoCode"
+        SET "usedCount" = "usedCount" + 1
+        WHERE "storeSlug" = ${existing.storeSlug}
+          AND "code" = ${existing.promoCodeUsed}
+      `;
+    }
+
+    let finalNote = existing.trackingNote;
+    if (recoveredLatePayment) {
+      finalNote = shortageDetected
+        ? "[LATE PAYMENT AFTER TIMEOUT + STOCK SHORTAGE — OWNER REVIEW/REFUND REQUIRED]"
+        : "[LATE PAYMENT AFTER TIMEOUT — RECOVERED TO PAID]";
+    } else if (shortageDetected) {
+      finalNote = existing.trackingNote
+        ? `${existing.trackingNote} [STOCK SHORTAGE — OWNER REVIEW REQUIRED]`
+        : "[STOCK SHORTAGE — OWNER REVIEW REQUIRED]";
+    }
+
+    const paidOrder =
+      shortageDetected || recoveredLatePayment
+        ? await tx.order.update({
+            where: { id: orderId },
+            data: {
+              stockShortage: shortageDetected,
+              trackingNote: finalNote,
+            },
+            include: { items: true },
+          })
+        : existing;
+
+    if (recoveredLatePayment) {
+      void writeAuditLog({
+        actorId: "system",
+        actorEmail: "system@saluxury.internal",
+        actorRole: "OWNER",
+        action: "LATE_PAYMENT_RECOVERED",
+        targetType: "Order",
+        targetId: paidOrder.id,
+        metadata: {
+          orderNumber: paidOrder.orderNumber,
+          customerEmail: paidOrder.customerEmail,
+          totalMinor: paidOrder.totalMinor,
+          stockShortage: shortageDetected,
+        },
+      });
+      void sendLatePaymentOwnerAlertEmail({
+        orderNumber: paidOrder.orderNumber,
+        customerEmail: paidOrder.customerEmail,
+        totalMinor: paidOrder.totalMinor,
+        stockShortage: shortageDetected,
+      });
+    }
 
     void sendOrderConfirmationEmail({
       email: paidOrder.customerEmail,
@@ -591,7 +707,25 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
         return reply.status(400).send({ message: "Payment provider mismatch for this order." });
       }
 
-      if (order.status !== "PENDING_PAYMENT") {
+      const isAutoExpired = order.status === "CANCELLED" && order.autoExpiredAt !== null;
+      if (order.status !== "PENDING_PAYMENT" && !isAutoExpired) {
+        // Limit replay of old payment redirect URLs from browser history:
+        // once already verified, only return full PII within 10 minutes of immutable `paidAt`
+        // (never `updatedAt`, so admin edits cannot reopen the window) or to the authenticated owner/staff.
+        const referenceTime = order.paidAt?.getTime() ?? 0;
+        const withinGraceWindow = referenceTime > 0 && Date.now() - referenceTime <= 10 * 60 * 1000;
+        if (!withinGraceWindow) {
+          const session = await tryOptionalAuth(request);
+          const isStaff =
+            session?.aud === "admin" && (session.role === "OWNER" || session.role === "STAFF");
+          const isOrderOwner = Boolean(session && order.userId && session.sub === order.userId);
+          if (!isStaff && !isOrderOwner) {
+            return reply.status(401).send({
+              message:
+                "This payment has already been confirmed. Please verify your email on the order tracking page to view details.",
+            });
+          }
+        }
         return serializeOrder(order);
       }
 

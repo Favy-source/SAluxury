@@ -12,8 +12,12 @@ services:
         value: "production"
       - key: TRUST_PROXY_HOPS
         value: "1"
+      # Keep "none" while API is on *.onrender.com and Web/Admin are on *.vercel.app.
+      # Switch to "lax" once API + Web + Admin share a custom domain (e.g. api.yourdomain.com) for Safari/Firefox support.
       - key: COOKIE_SAME_SITE
-        value: "lax"
+        value: "none"
+      - key: PUBLIC_API_URL
+        sync: false
       - key: API_PORT
         value: "4000"
       - key: API_HOST

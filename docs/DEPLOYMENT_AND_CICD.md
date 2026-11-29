@@ -70,12 +70,17 @@ Open your local `.env` (and add the same values to **Render** & **GitHub Secrets
    ```
 2. **Deploy API to Render:**
    - New → **Blueprint** → select `Favy-source/SAluxury` (reads `render.yaml` automatically).
-   - Fill in the secret env vars (`DATABASE_URL`, `DIRECT_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `PAYSTACK_SECRET_KEY`, `CORS_ORIGINS`).
-   - Copy your live API URL (e.g. `https://saluxury-api.onrender.com`).
+   - Fill in the secret env vars (`DATABASE_URL`, `DIRECT_URL`, `PUBLIC_API_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `PAYSTACK_SECRET_KEY`, `RESEND_API_KEY`, `CORS_ORIGINS`, `WEB_APP_URL`, `ADMIN_APP_URL`).
+   - For first-time Owner creation, set a temporary 24+ character `SETUP_TOKEN`, sign up your Owner in Admin Studio, and **delete `SETUP_TOKEN`** immediately afterward.
+   - Copy your live API URL (e.g. `https://saluxury-api.onrender.com`, or better, bind `https://api.yourdomain.com`).
 3. **Deploy Web Storefront & Admin Studio to Vercel (2 Projects, 1 Repo):**
-   - **Project 1 (Web Storefront):** Import `Favy-source/SAluxury`, set Root Directory = `apps/web`, add env `NEXT_PUBLIC_API_URL=https://saluxury-api.onrender.com`.
-   - **Project 2 (Admin Studio):** Import `Favy-source/SAluxury`, set Root Directory = `apps/admin`, add env `NEXT_PUBLIC_API_URL=https://saluxury-api.onrender.com`.
-   - Update `CORS_ORIGINS` on Render to include both Vercel URLs (or custom domains like `https://saluxury.com,https://admin.saluxury.com`).
+   - **Project 1 (Web Storefront):** Import `Favy-source/SAluxury`, set Root Directory = `apps/web`, add env `NEXT_PUBLIC_API_URL` pointing to your API URL.
+   - **Project 2 (Admin Studio):** Import `Favy-source/SAluxury`, set Root Directory = `apps/admin`, add env `NEXT_PUBLIC_API_URL` pointing to your API URL.
+   - Update `CORS_ORIGINS`, `WEB_APP_URL`, and `ADMIN_APP_URL` on Render to match your exact Web & Admin origins.
+   - **Important — Session Cookies & Custom Domains (Safari / Firefox):**
+     - While using split preview hosts (`*.onrender.com` + `*.vercel.app`), keep `COOKIE_SAME_SITE="none"` (the default in `render.yaml`) so cross-site login cookies work in Chrome.
+     - **Before public launch (strongly recommended for iPhone Safari & Firefox shoppers):** attach your own domain so all three apps share one site (`https://yourdomain.com`, `https://admin.yourdomain.com`, `https://api.yourdomain.com`) and switch `COOKIE_SAME_SITE="lax"` on Render.
+   - After your first deploy, verify from a Render log line that `remoteAddress` shows your real client IP (confirming Render adds 1 proxy hop matching `TRUST_PROXY_HOPS="1"`).
 4. **Build Installable Android APK & iOS App (Expo EAS from Linux):**
    - Update `EXPO_PUBLIC_API_URL` in `apps/mobile/eas.json` to your live Render API URL.
    - Run `cd apps/mobile && npx eas login && npx eas build --platform android --profile preview`.

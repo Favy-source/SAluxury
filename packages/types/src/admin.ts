@@ -174,15 +174,25 @@ export const UpdateStoreConfigInputSchema = z.object({
 });
 export type UpdateStoreConfigInput = z.infer<typeof UpdateStoreConfigInputSchema>;
 
+const SafeInternalHrefSchema = z
+  .string()
+  .trim()
+  .refine(
+    (v) => v === "" || (v.startsWith("/") && !v.startsWith("//")),
+    "Button links must be internal store paths starting with '/'"
+  )
+  .nullable()
+  .optional();
+
 export const UpsertStorefrontSectionInputSchema = z.object({
   type: StorefrontSectionTypeSchema.default("HERO"),
   eyebrow: z.string().nullable().optional(),
   title: z.string().min(1),
   subtitle: z.string().nullable().optional(),
   ctaLabel: z.string().nullable().optional(),
-  ctaHref: z.string().nullable().optional(),
+  ctaHref: SafeInternalHrefSchema,
   secondaryCtaLabel: z.string().nullable().optional(),
-  secondaryCtaHref: z.string().nullable().optional(),
+  secondaryCtaHref: SafeInternalHrefSchema,
   textTheme: z.string().default("light"),
   desktopImageUrl: z.string().nullable().optional(),
   mobileImageUrl: z.string().nullable().optional(),

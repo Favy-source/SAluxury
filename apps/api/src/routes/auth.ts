@@ -27,6 +27,7 @@ import { errorResponses } from "../utils/http";
 import {
   generateSecureToken,
   hashToken,
+  normalizePhone,
   safeEqual,
   writeAuditLog,
 } from "../utils/security";
@@ -102,7 +103,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
       }
 
       const normalizedEmail = body.email.trim().toLowerCase();
-      const normalizedPhone = body.phone?.trim() || null;
+      const normalizedPhone = normalizePhone(body.phone);
 
       // Atomic creation protected by a transaction-scoped PostgreSQL advisory lock
       const result = await db.$transaction(async (tx) => {
@@ -209,7 +210,7 @@ export async function registerAuthRoutes(app: FastifyInstance) {
 
       const body = RegisterCustomerInputSchema.parse(request.body);
       const normalizedEmail = body.email.trim().toLowerCase();
-      const normalizedPhone = body.phone?.trim() || null;
+      const normalizedPhone = normalizePhone(body.phone);
       const conflictMessage =
         "Unable to create account with these details. Please sign in or reset your password.";
 
@@ -288,7 +289,11 @@ export async function registerAuthRoutes(app: FastifyInstance) {
           : "customer";
 
       // Strictly disambiguate email vs phone so a crafted phone string can never shadow an email login.
-      const user = rawIdentifier.includes("@")
+      // For phone login, check canonical normalized format first, then fall back to raw legacy format.
+      const normalizedPhoneLogin = rawIdentifier.includes("@")
+        ? null
+        : normalizePhone(rawIdentifier);
+      let user = rawIdentifier.includes("@")
         ? await db.user.findUnique({
             where: {
               storeSlug_email: {
@@ -297,14 +302,27 @@ export async function registerAuthRoutes(app: FastifyInstance) {
               },
             },
           })
-        : await db.user.findUnique({
-            where: {
-              storeSlug_phone: {
-                storeSlug: brandConfig.storeSlug,
-                phone: rawIdentifier,
+        : normalizedPhoneLogin
+          ? await db.user.findUnique({
+              where: {
+                storeSlug_phone: {
+                  storeSlug: brandConfig.storeSlug,
+                  phone: normalizedPhoneLogin,
+                },
               },
+            })
+          : null;
+
+      if (!user && !rawIdentifier.includes("@") && rawIdentifier !== normalizedPhoneLogin) {
+        user = await db.user.findUnique({
+          where: {
+            storeSlug_phone: {
+              storeSlug: brandConfig.storeSlug,
+              phone: rawIdentifier,
             },
-          });
+          },
+        });
+      }
 
       // Always execute scrypt verification to eliminate email-enumeration timing leaks.
       const passwordOk = verifyPassword(

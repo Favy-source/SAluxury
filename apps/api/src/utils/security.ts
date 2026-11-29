@@ -53,6 +53,60 @@ export function escapeHtml(input: string | null | undefined): string {
     .replace(/'/g, "&#39;");
 }
 
+const MULTI_LABEL_PUBLIC_SUFFIXES = [
+  "onrender.com",
+  "vercel.app",
+  "netlify.app",
+  "herokuapp.com",
+  "pages.dev",
+  "workers.dev",
+  "fly.dev",
+  "railway.app",
+  "github.io",
+  "com.ng",
+  "co.uk",
+  "org.uk",
+];
+
+/**
+ * Returns the browser-effective registrable site (eTLD+1) for cookie SameSite comparisons,
+ * properly treating shared hosting suffixes like `*.onrender.com` and `*.vercel.app` as distinct sites.
+ */
+export function getRegistrableSite(rawUrl: string): string {
+  try {
+    const hostname = new URL(rawUrl).hostname.toLowerCase();
+    for (const suffix of MULTI_LABEL_PUBLIC_SUFFIXES) {
+      if (hostname === suffix) return hostname;
+      if (hostname.endsWith(`.${suffix}`)) {
+        const prefix = hostname.slice(0, -(suffix.length + 1));
+        const sub = prefix.split(".").pop();
+        return sub ? `${sub}.${suffix}` : hostname;
+      }
+    }
+    const parts = hostname.split(".");
+    return parts.length >= 2 ? parts.slice(-2).join(".") : hostname;
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Normalizes Nigerian and international phone numbers to a canonical E.164-like form
+ * so `+234 801 234 5678`, `2348012345678`, and `08012345678` map to `+2348012345678`.
+ */
+export function normalizePhone(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const cleaned = raw.trim().replace(/[\s\-()]/g, "");
+  if (!cleaned) return null;
+  if (/^0\d{10}$/.test(cleaned)) {
+    return `+234${cleaned.slice(1)}`;
+  }
+  if (/^234\d{10}$/.test(cleaned)) {
+    return `+${cleaned}`;
+  }
+  return cleaned;
+}
+
 /**
  * Redacts sensitive query parameters (tracking tokens, emails, payment refs) before logging URLs.
  */

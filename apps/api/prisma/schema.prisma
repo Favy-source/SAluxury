@@ -395,12 +395,14 @@ model Order {
   totalMinor         Int
   chargedAmountMinor Int?
   promoCodeUsed      String?
-  paymentProvider   String      @default("paystack")
-  paymentReference  String?     @unique
-  status            OrderStatus @default(PENDING_PAYMENT)
-  stockShortage     Boolean     @default(false)
-  trackingNote      String?
-  items             OrderItem[]
+  paymentProvider    String      @default("paystack")
+  paymentReference   String?     @unique
+  status             OrderStatus @default(PENDING_PAYMENT)
+  paidAt             DateTime?
+  autoExpiredAt      DateTime?
+  stockShortage      Boolean     @default(false)
+  trackingNote       String?
+  items              OrderItem[]
   createdAt         DateTime    @default(now())
   updatedAt         DateTime    @updatedAt
 
@@ -419,4 +421,5 @@ model OrderItem {
   sku            String
   unitPriceMinor Int
   quantity       Int
+  stockDeducted  Boolean @default(false)
 }

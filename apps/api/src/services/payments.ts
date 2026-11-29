@@ -98,6 +98,7 @@ export async function initializeStripeCheckout(params: {
   orderNumber: string;
   successUrl: string;
   cancelUrl: string;
+  expiresInSeconds?: number;
 }): Promise<PaymentInitResult> {
   if (!env.stripeSecretKey) {
     throw new Error(
@@ -105,8 +106,13 @@ export async function initializeStripeCheckout(params: {
     );
   }
 
+  // Cap Stripe Checkout session expiry (default 2 hours; strictly less than our 3-hour auto-cancel timeout)
+  const ttl = Math.min(24 * 60 * 60, Math.max(30 * 60, params.expiresInSeconds ?? 2 * 60 * 60));
+  const expiresAt = Math.floor(Date.now() / 1000) + ttl;
+
   const form = new URLSearchParams();
   form.set("mode", "payment");
+  form.set("expires_at", String(expiresAt));
   form.set("customer_email", params.email);
   form.set("success_url", params.successUrl);
   form.set("cancel_url", params.cancelUrl);
@@ -166,4 +172,42 @@ export async function verifyStripeSession(sessionId: string): Promise<{
     amountMinor: json.amount_total ?? 0,
     currency: (json.currency ?? "USD").toUpperCase(),
   };
+}
+
+/**
+ * Verifies a Stripe `Stripe-Signature` header (`t=<unix>,v1=<hmac-sha256>`) against the exact raw body,
+ * rejecting missing secrets, invalid signatures, and timestamps older than 5 minutes (replay protection).
+ */
+export function verifyStripeWebhookSignature(
+  rawBody: string,
+  signatureHeader: string,
+  secretOverride?: string,
+  nowUnixSec = Math.floor(Date.now() / 1000)
+): boolean {
+  const secret = (secretOverride ?? env.stripeWebhookSecret).trim();
+  if (!secret || !signatureHeader || !rawBody) return false;
+
+  let timestampStr = "";
+  const v1Signatures: string[] = [];
+  for (const part of signatureHeader.split(",")) {
+    const [k, v] = part.split("=", 2);
+    if (!k || !v) continue;
+    const key = k.trim();
+    const val = v.trim();
+    if (key === "t") timestampStr = val;
+    if (key === "v1") v1Signatures.push(val.toLowerCase());
+  }
+
+  if (!timestampStr || v1Signatures.length === 0) return false;
+  const timestamp = Number.parseInt(timestampStr, 10);
+  if (!Number.isFinite(timestamp) || Math.abs(nowUnixSec - timestamp) > 300) {
+    return false;
+  }
+
+  const expected = crypto
+    .createHmac("sha256", secret)
+    .update(`${timestampStr}.${rawBody}`, "utf8")
+    .digest("hex");
+
+  return v1Signatures.some((sig) => safeEqual(expected, sig));
 }

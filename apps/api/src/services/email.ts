@@ -204,3 +204,41 @@ export async function sendOrderStatusEmail(params: {
     ),
   });
 }
+
+export async function sendLatePaymentOwnerAlertEmail(params: {
+  orderNumber: string;
+  customerEmail: string;
+  totalMinor: number;
+  stockShortage: boolean;
+}) {
+  const safeOrderNumber = escapeHtml(params.orderNumber);
+  const safeCustomer = escapeHtml(params.customerEmail);
+  const safeTotal = escapeHtml(formatMoney(params.totalMinor, brandConfig.commerce.defaultCurrency));
+  const safeAdminUrl = escapeHtml(`${env.adminAppUrl}/orders`);
+
+  return sendEmail({
+    to: brandConfig.contact.email,
+    subject: `[ACTION REQUIRED] Late Payment Received · ${params.orderNumber}`,
+    html: wrapLuxuryEmail(
+      `Late Payment Alert · ${safeOrderNumber}`,
+      `
+        <p style="font-size:14px;line-height:1.6;color:#444;">
+          Payment (${safeTotal}) was confirmed for order <strong>${safeOrderNumber}</strong> (${safeCustomer})
+          after it had been auto-expired for timeout. The order has been restored to <strong>PAID</strong>.
+        </p>
+        <p style="font-size:13px;background:#FEF2F2;border:1px solid #FCA5A5;padding:12px 16px;color:#7F1D1D;">
+          ${
+            params.stockShortage
+              ? "Stock shortage detected on one or more items — please review inventory or issue a refund promptly."
+              : "Stock was deducted successfully. Please verify fulfilment in Admin Studio."
+          }
+        </p>
+        <p style="margin-top:24px;">
+          <a href="${safeAdminUrl}" style="display:inline-block;background:#111111;color:#FFFFFF;text-decoration:none;padding:14px 26px;font-size:12px;letter-spacing:0.14em;text-transform:uppercase;">
+            Review Order in Admin Studio
+          </a>
+        </p>
+      `
+    ),
+  });
+}

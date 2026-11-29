@@ -30,14 +30,12 @@ declare module "fastify" {
   }
 }
 
-export async function buildServer() {
+export async function buildServer(opts?: { trustProxyHops?: number }) {
+  const hops = opts?.trustProxyHops ?? env.trustProxyHops;
   const app = Fastify({
     // Exact hop count prevents attackers from spoofing leftmost X-Forwarded-For values
     // to bypass IP rate limits (1 hop behind Render in production, false in local dev).
-    trustProxy:
-      env.trustProxyHops > 0
-        ? (_address: string, hop: number) => hop < env.trustProxyHops
-        : false,
+    trustProxy: hops > 0 ? (_address: string, hop: number) => hop < hops : false,
     logger: {
       redact: [
         "req.headers.authorization",

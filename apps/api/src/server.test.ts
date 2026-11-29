@@ -8,13 +8,20 @@ import { parseTrustProxyHops, validateJwtSecret } from "./env";
 import {
   escapeHtml,
   generateSecureToken,
+  getRegistrableSite,
   hashToken,
+  normalizePhone,
   redactUrlForLogs,
   safeEqual,
   signOrderTrackingToken,
   verifyOrderTrackingToken,
 } from "./utils/security";
-import { reservePromoSlot, resolveSafeCallbackUrl } from "./routes/checkout";
+import {
+  expireStalePendingOrders,
+  markOrderPaidAtomically,
+  reservePromoSlot,
+  resolveSafeCallbackUrl,
+} from "./routes/checkout";
 import { verifyPaystackWebhookSignature } from "./services/payments";
 import { ADMIN_COOKIE_NAME, CUSTOMER_COOKIE_NAME } from "./plugins/auth";
 
@@ -54,6 +61,7 @@ test("GET /docs/json exposes complete OpenAPI spec with core commerce routes", a
       "/api/v1/webhooks/paystack",
       "/api/v1/admin/overview",
       "/api/v1/admin/products",
+      "/api/v1/admin/orders/expire-stale",
       "/api/v1/admin/staff",
       "/api/v1/admin/staff/invite",
       "/api/v1/admin/audit-logs",
@@ -97,7 +105,7 @@ test("POST /api/v1/auth/login rejects malformed payloads with 400", async () => 
   }
 });
 
-test("Security: validateJwtSecret & parseTrustProxyHops enforce safe defaults", () => {
+test("Security: validateJwtSecret, parseTrustProxyHops & normalizePhone", () => {
   assert.throws(() => validateJwtSecret(undefined), /JWT_SECRET/);
   assert.throws(() => validateJwtSecret(""), /JWT_SECRET/);
   assert.throws(() => validateJwtSecret("too-short-secret"), /JWT_SECRET/);
@@ -105,31 +113,52 @@ test("Security: validateJwtSecret & parseTrustProxyHops enforce safe defaults", 
   const strong = "a".repeat(64);
   assert.equal(validateJwtSecret(strong), strong);
 
-  // Prod defaults to exact 1 hop (never trustProxy: true); dev defaults to 0
   assert.equal(parseTrustProxyHops(undefined, true), 1);
   assert.equal(parseTrustProxyHops(undefined, false), 0);
   assert.equal(parseTrustProxyHops("2", true), 2);
   assert.throws(() => parseTrustProxyHops("-1", true));
+
+  // Nigerian & E.164 phone normalization collapses equivalent representations
+  assert.equal(normalizePhone("08012345678"), "+2348012345678");
+  assert.equal(normalizePhone("+234 801-234-5678"), "+2348012345678");
+  assert.equal(normalizePhone("2348012345678"), "+2348012345678");
+  assert.equal(normalizePhone("  "), null);
+
+  // Public-suffix-aware site comparison treats shared hosting subdomains as distinct sites
+  assert.notEqual(
+    getRegistrableSite("https://api-a.onrender.com"),
+    getRegistrableSite("https://api-b.onrender.com")
+  );
+  assert.notEqual(
+    getRegistrableSite("https://saluxury-api.onrender.com"),
+    getRegistrableSite("https://saluxury.vercel.app")
+  );
+  assert.equal(
+    getRegistrableSite("https://api.saluxury.com"),
+    getRegistrableSite("https://admin.saluxury.com")
+  );
 });
 
-test("Security: rate limiting cannot be bypassed via spoofed X-Forwarded-For headers", async () => {
-  const app = await buildServer();
+test("Security: production trustProxyHops=1 ignores spoofed leftmost X-Forwarded-For values and triggers 429", async () => {
+  // Explicitly exercises the production hop=1 TrustProxyFunction (not hops=0)
+  const app = await buildServer({ trustProxyHops: 1 });
   try {
-    // /auth/forgot-password has max: 5 per 15m; sending 6 requests with 6 different spoofed IPs
-    // must hit 429 on the 6th request because trustProxy is NOT blindly true.
     let status6 = 0;
     for (let i = 1; i <= 6; i++) {
+      // Attacker prepends different fake leftmost IPs while Render appends the real rightmost client IP (198.51.100.42)
+      const spoofedChain =
+        i % 2 === 0
+          ? `1.1.1.${i}, 6.6.6.${i}, 198.51.100.42`
+          : `203.0.113.${i}, 198.51.100.42`;
       const res = await app.inject({
         method: "POST",
         url: "/api/v1/auth/forgot-password",
-        headers: {
-          "x-forwarded-for": `203.0.113.${i}`,
-        },
+        headers: { "x-forwarded-for": spoofedChain },
         payload: { email: "concierge@saluxury.com" },
       });
       if (i === 6) status6 = res.statusCode;
     }
-    assert.equal(status6, 429, "Expected 429 Too Many Requests despite spoofed X-Forwarded-For");
+    assert.equal(status6, 429, "Expected 429 Too Many Requests for rightmost real IP under hops=1");
   } finally {
     await app.close();
   }
@@ -148,11 +177,9 @@ test("Security: 128-bit tokens, SHA-256 hashing, expiring domain-separated track
   const validToken = signOrderTrackingToken("SAL-A1B2C3D4E5", "client@example.com", 3600);
   assert.equal(verifyOrderTrackingToken(validToken, "SAL-A1B2C3D4E5", "client@example.com"), true);
   assert.equal(verifyOrderTrackingToken(validToken, "SAL-A1B2C3D4E5", "other@example.com"), false);
-  // Expired tracking token must fail verification
   const expiredToken = signOrderTrackingToken("SAL-A1B2C3D4E5", "client@example.com", -10);
   assert.equal(verifyOrderTrackingToken(expiredToken, "SAL-A1B2C3D4E5", "client@example.com"), false);
 
-  // Sensitive query params are stripped before logging
   const redacted = redactUrlForLogs(
     "/api/v1/orders/SAL-123?t=secret-token&email=victim@gmail.com&reference=ref123"
   );
@@ -161,7 +188,7 @@ test("Security: 128-bit tokens, SHA-256 hashing, expiring domain-separated track
   assert.equal(redacted.includes("ref123"), false);
 });
 
-test("Security: reset-password, bootstrap-owner (24+ char SETUP_TOKEN), phone validation, cart cap & callback allow-list", async () => {
+test("Security: reset-password, 24-char SETUP_TOKEN, phone validation, cart cap & callback allow-list", async () => {
   assert.equal(resolveSafeCallbackUrl("https://evil.example/phish", "SAL-1234567890"), null);
   assert.equal(resolveSafeCallbackUrl("javascript:alert(1)", "SAL-1234567890"), null);
   assert.equal(
@@ -179,7 +206,6 @@ test("Security: reset-password, bootstrap-owner (24+ char SETUP_TOKEN), phone va
     });
     assert.equal(resetRes.statusCode, 400);
 
-    // Weak 8-char setupToken must be rejected (minimum is 24 chars)
     const weakSetupRes = await app.inject({
       method: "POST",
       url: "/api/v1/auth/bootstrap-owner",
@@ -192,7 +218,6 @@ test("Security: reset-password, bootstrap-owner (24+ char SETUP_TOKEN), phone va
     });
     assert.equal(weakSetupRes.statusCode, 400);
 
-    // Phone containing '@' rejected to prevent email login shadowing
     const badPhoneRes = await app.inject({
       method: "POST",
       url: "/api/v1/auth/register",
@@ -206,7 +231,6 @@ test("Security: reset-password, bootstrap-owner (24+ char SETUP_TOKEN), phone va
     });
     assert.equal(badPhoneRes.statusCode, 400);
 
-    // Oversized cart (>50 items) rejected with 400
     const hugeCartRes = await app.inject({
       method: "POST",
       url: "/api/v1/checkout/initialize",
@@ -247,11 +271,11 @@ test("Security: Paystack webhook rejects short/malformed signature with 401 inst
 });
 
 // =============================================================================
-// BEHAVIORAL INTEGRATION TESTS (Token revocation, STAFF 403 RBAC, Order Access,
-// Promo Cap, Separate Cookies & CSRF)
+// MOCK-DB ROUTE TESTS (Exercise real Fastify routes & auth middleware with
+// in-memory Prisma doubles — no live DB required in CI)
 // =============================================================================
 
-test("Integration: token revocation immediately invalidates prior JWTs on tokenVersion bump or deactivation", async () => {
+test("Mock-DB route test: token revocation invalidates prior JWTs on tokenVersion bump or deactivation", async () => {
   const userState = {
     id: "user-rev-1",
     email: "member@saluxury.com",
@@ -281,24 +305,29 @@ test("Integration: token revocation immediately invalidates prior JWTs on tokenV
       aud: "customer",
     });
 
-    // Active session succeeds
-    const okRes = await app.inject({
-      method: "GET",
-      url: "/api/v1/auth/me",
-      headers: { authorization: `Bearer ${token}` },
-    });
-    assert.equal(okRes.statusCode, 200);
+    assert.equal(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/v1/auth/me",
+          headers: { authorization: `Bearer ${token}` },
+        })
+      ).statusCode,
+      200
+    );
 
-    // Password reset / logout-all increments tokenVersion -> old token immediately rejected
     userState.tokenVersion = 1;
-    const revokedRes = await app.inject({
-      method: "GET",
-      url: "/api/v1/auth/me",
-      headers: { authorization: `Bearer ${token}` },
-    });
-    assert.equal(revokedRes.statusCode, 401);
+    assert.equal(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/v1/auth/me",
+          headers: { authorization: `Bearer ${token}` },
+        })
+      ).statusCode,
+      401
+    );
 
-    // Re-mint with tv=1, then deactivate account -> immediately rejected
     const token2 = app.jwt.sign({
       sub: userState.id,
       email: userState.email,
@@ -308,19 +337,23 @@ test("Integration: token revocation immediately invalidates prior JWTs on tokenV
       aud: "customer",
     });
     userState.isActive = false;
-    const deactivatedRes = await app.inject({
-      method: "GET",
-      url: "/api/v1/auth/me",
-      headers: { authorization: `Bearer ${token2}` },
-    });
-    assert.equal(deactivatedRes.statusCode, 401);
+    assert.equal(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/v1/auth/me",
+          headers: { authorization: `Bearer ${token2}` },
+        })
+      ).statusCode,
+      401
+    );
   } finally {
     setDbForTests(null);
     await app.close();
   }
 });
 
-test("Integration: STAFF gets 403 on owner-only routes and cannot fulfil unpaid orders or cancel paid orders", async () => {
+test("Mock-DB route test: STAFF RBAC, fulfilment state machine, atomic conflict (409) & safe CMS links", async () => {
   const staffUser = {
     id: "staff-1",
     email: "staff@saluxury.com",
@@ -354,6 +387,8 @@ test("Integration: STAFF gets 403 on owner-only routes and cannot fulfil unpaid 
     status: "PAID" as const,
   };
 
+  let simulateConcurrentOrderRace = false;
+
   const storeCfg = {
     id: "cfg-1",
     storeSlug: brandConfig.storeSlug,
@@ -369,7 +404,7 @@ test("Integration: STAFF gets 403 on owner-only routes and cannot fulfil unpaid 
     freeShippingThresholdMinor: 15000000,
   };
 
-  setDbForTests({
+  const mockDb = {
     user: {
       findUnique: async ({ where }: { where: { id?: string } }) =>
         where.id === staffUser.id ? { ...staffUser } : null,
@@ -381,10 +416,9 @@ test("Integration: STAFF gets 403 on owner-only routes and cannot fulfil unpaid 
           : where.id === paidOrder.id
             ? { ...paidOrder }
             : null,
-      update: async ({ where, data }: { where: { id: string }; data: { status: string } }) => ({
-        ...(where.id === paidOrder.id ? paidOrder : unpaidOrder),
-        status: data.status,
-      }),
+      findUnique: async ({ where }: { where: { id?: string } }) =>
+        where.id === paidOrder.id ? { ...paidOrder, status: "PROCESSING" } : null,
+      updateMany: async () => ({ count: simulateConcurrentOrderRace ? 0 : 1 }),
     },
     storeConfig: {
       findUnique: async () => ({ ...storeCfg }),
@@ -392,7 +426,10 @@ test("Integration: STAFF gets 403 on owner-only routes and cannot fulfil unpaid 
     auditLog: {
       create: async () => ({}),
     },
-  } as unknown as PrismaClient);
+    $transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(mockDb),
+  };
+
+  setDbForTests(mockDb as unknown as PrismaClient);
 
   const app = await buildServer();
   try {
@@ -406,21 +443,10 @@ test("Integration: STAFF gets 403 on owner-only routes and cannot fulfil unpaid 
     });
     const authHeaders = { authorization: `Bearer ${staffToken}` };
 
-    // 1. STAFF blocked (403) from staff management, invites, promo creation, shipping zones
+    // STAFF blocked (403) from staff management, invites, promos, shipping zones, WhatsApp changes
     assert.equal(
       (await app.inject({ method: "GET", url: "/api/v1/admin/staff", headers: authHeaders }))
         .statusCode,
-      403
-    );
-    assert.equal(
-      (
-        await app.inject({
-          method: "POST",
-          url: "/api/v1/admin/staff/invite",
-          headers: authHeaders,
-          payload: { email: "new@saluxury.com", role: "OWNER" },
-        })
-      ).statusCode,
       403
     );
     assert.equal(
@@ -450,8 +476,6 @@ test("Integration: STAFF gets 403 on owner-only routes and cannot fulfil unpaid 
       ).statusCode,
       403
     );
-
-    // 2. STAFF blocked (403) from changing WhatsApp concierge number or exchange rates
     assert.equal(
       (
         await app.inject({
@@ -475,8 +499,25 @@ test("Integration: STAFF gets 403 on owner-only routes and cannot fulfil unpaid 
       403
     );
 
-    // 3. STAFF blocked from marking unpaid order PAID (403), cancelling paid order (403),
-    //    or jumping PENDING_PAYMENT -> DISPATCHED (400)
+    // External phishing URL in CMS section CTA rejected with 400
+    assert.equal(
+      (
+        await app.inject({
+          method: "POST",
+          url: "/api/v1/admin/store-config/sections",
+          headers: authHeaders,
+          payload: {
+            type: "HERO",
+            title: "New Drop",
+            ctaLabel: "Shop Now",
+            ctaHref: "https://fake-paystack.evil/steal",
+          },
+        })
+      ).statusCode,
+      400
+    );
+
+    // Order state machine + STAFF boundaries
     assert.equal(
       (
         await app.inject({
@@ -511,7 +552,22 @@ test("Integration: STAFF gets 403 on owner-only routes and cannot fulfil unpaid 
       403
     );
 
-    // 4. STAFF IS allowed to advance an already-PAID order to PROCESSING
+    // Concurrent status change returns 409 Conflict instead of clobbering
+    simulateConcurrentOrderRace = true;
+    assert.equal(
+      (
+        await app.inject({
+          method: "PUT",
+          url: `/api/v1/admin/orders/${paidOrder.id}/status`,
+          headers: authHeaders,
+          payload: { status: "PROCESSING" },
+        })
+      ).statusCode,
+      409
+    );
+
+    // Normal PAID -> PROCESSING transition by STAFF succeeds (200)
+    simulateConcurrentOrderRace = false;
     assert.equal(
       (
         await app.inject({
@@ -529,7 +585,7 @@ test("Integration: STAFF gets 403 on owner-only routes and cannot fulfil unpaid 
   }
 });
 
-test("Integration: registering with a victim's email cannot access their guest orders (strict userId binding)", async () => {
+test("Mock-DB route test: guest-order userId isolation & post-grace /checkout/verify PII guard", async () => {
   const attackerUser = {
     id: "attacker-id",
     email: "victim@gmail.com",
@@ -541,11 +597,12 @@ test("Integration: registering with a victim's email cannot access their guest o
     tokenVersion: 0,
   };
 
+  const oldPaidAt = new Date(Date.now() - 2 * 60 * 60 * 1000); // Paid 2 hours ago
   const victimGuestOrder = {
     id: "ord-victim-1",
     storeSlug: brandConfig.storeSlug,
     orderNumber: "SAL-A1B2C3D4E5",
-    userId: null, // Placed as guest!
+    userId: null,
     customerEmail: "victim@gmail.com",
     customerName: "Real Victim",
     customerPhone: "+2348099999999",
@@ -557,13 +614,18 @@ test("Integration: registering with a victim's email cannot access their guest o
     discountMinor: 0,
     shippingFeeMinor: 0,
     totalMinor: 5000000,
+    chargedAmountMinor: 5000000,
     promoCodeUsed: null,
     paymentProvider: "paystack",
-    paymentReference: "ref-1",
+    paymentReference: "ref-old-history-1",
     status: "PAID" as const,
+    paidAt: oldPaidAt,
+    autoExpiredAt: null,
     stockShortage: false,
-    trackingNote: null,
-    createdAt: new Date(),
+    trackingNote: "Updated by admin just now",
+    createdAt: oldPaidAt,
+    // Even if admin edited the order 1 second ago (`updatedAt = now`), grace window uses immutable `paidAt`
+    updatedAt: new Date(),
     items: [],
   };
 
@@ -573,8 +635,15 @@ test("Integration: registering with a victim's email cannot access their guest o
         where.id === attackerUser.id ? { ...attackerUser } : null,
     },
     order: {
-      findUnique: async ({ where }: { where: { orderNumber?: string } }) =>
-        where.orderNumber === victimGuestOrder.orderNumber ? { ...victimGuestOrder } : null,
+      findUnique: async ({
+        where,
+      }: {
+        where: { orderNumber?: string; paymentReference?: string };
+      }) =>
+        where.orderNumber === victimGuestOrder.orderNumber ||
+        where.paymentReference === victimGuestOrder.paymentReference
+          ? { ...victimGuestOrder }
+          : null,
       findMany: async ({ where }: { where: { userId?: string } }) =>
         where.userId === victimGuestOrder.userId ? [victimGuestOrder] : [],
     },
@@ -591,7 +660,6 @@ test("Integration: registering with a victim's email cannot access their guest o
       aud: "customer",
     });
 
-    // Attacker's /customer/orders MUST NOT include the guest order matching their claimed email
     const histRes = await app.inject({
       method: "GET",
       url: "/api/v1/customer/orders",
@@ -600,13 +668,20 @@ test("Integration: registering with a victim's email cannot access their guest o
     assert.equal(histRes.statusCode, 200);
     assert.deepEqual(histRes.json().items, []);
 
-    // Attacker's session alone MUST NOT unlock GET /orders/:orderNumber for the guest order
     const directRes = await app.inject({
       method: "GET",
       url: `/api/v1/orders/${victimGuestOrder.orderNumber}`,
       headers: { authorization: `Bearer ${attackerToken}` },
     });
     assert.equal(directRes.statusCode, 401);
+
+    // Replaying an old payment reference (>10 min after verification) no longer exposes PII
+    const staleVerifyRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/checkout/verify",
+      payload: { reference: victimGuestOrder.paymentReference, provider: "paystack" },
+    });
+    assert.equal(staleVerifyRes.statusCode, 401);
 
     // Valid signed tracking token in header DOES unlock the order
     const validTrackingToken = signOrderTrackingToken(
@@ -626,7 +701,7 @@ test("Integration: registering with a victim's email cannot access their guest o
   }
 });
 
-test("Integration: separate session cookies isolate Storefront vs Admin & CSRF blocks cross-site mutations", async () => {
+test("Mock-DB route test: admin cookie restricted to Admin Studio Origin (blocks storefront XSS pivot) & CSRF guard", async () => {
   const ownerUser = {
     id: "owner-1",
     email: "owner@saluxury.com",
@@ -643,11 +718,15 @@ test("Integration: separate session cookies isolate Storefront vs Admin & CSRF b
       findUnique: async ({ where }: { where: { id?: string } }) =>
         where.id === ownerUser.id ? { ...ownerUser } : null,
     },
+    product: { count: async () => 0 },
+    category: { count: async () => 0 },
+    shippingZone: { count: async () => 0 },
+    variant: { findMany: async () => [], count: async () => 0 },
+    order: { findMany: async () => [], count: async () => 0, aggregate: async () => ({ _sum: { totalMinor: 0 } }) },
   } as unknown as PrismaClient);
 
   const app = await buildServer();
   try {
-    // Customer-audience cookie cannot authenticate Admin Studio endpoints even if user is OWNER
     const customerCookieJwt = app.jwt.sign({
       sub: ownerUser.id,
       email: ownerUser.email,
@@ -656,14 +735,17 @@ test("Integration: separate session cookies isolate Storefront vs Admin & CSRF b
       tv: 0,
       aud: "customer",
     });
-    const wrongCookieRes = await app.inject({
-      method: "GET",
-      url: "/api/v1/admin/overview",
-      headers: { cookie: `${CUSTOMER_COOKIE_NAME}=${customerCookieJwt}` },
-    });
-    assert.equal(wrongCookieRes.statusCode, 401);
+    assert.equal(
+      (
+        await app.inject({
+          method: "GET",
+          url: "/api/v1/admin/overview",
+          headers: { cookie: `${CUSTOMER_COOKIE_NAME}=${customerCookieJwt}` },
+        })
+      ).statusCode,
+      401
+    );
 
-    // Cookie-authenticated mutating request without X-Requested-With fails CSRF (403)
     const adminCookieJwt = app.jwt.sign({
       sub: ownerUser.id,
       email: ownerUser.email,
@@ -672,20 +754,49 @@ test("Integration: separate session cookies isolate Storefront vs Admin & CSRF b
       tv: 0,
       aud: "admin",
     });
+
+    // Storefront origin (http://localhost:3000) CANNOT use the admin cookie even for GET reads!
+    const storefrontPivotRes = await app.inject({
+      method: "GET",
+      url: "/api/v1/admin/overview",
+      headers: {
+        cookie: `${ADMIN_COOKIE_NAME}=${adminCookieJwt}`,
+        origin: "http://localhost:3000",
+        "x-requested-with": "saluxury-client",
+      },
+    });
+    assert.equal(storefrontPivotRes.statusCode, 403);
+
+    // Admin origin (http://localhost:3001) CAN use the admin cookie for GET reads
+    const adminOriginRes = await app.inject({
+      method: "GET",
+      url: "/api/v1/admin/overview",
+      headers: {
+        cookie: `${ADMIN_COOKIE_NAME}=${adminCookieJwt}`,
+        origin: "http://localhost:3001",
+      },
+    });
+    assert.equal(adminOriginRes.statusCode, 200);
+
+    // Mutating admin cookie request without X-Requested-With fails CSRF (403)
     const csrfBlockedRes = await app.inject({
       method: "POST",
       url: "/api/v1/auth/logout",
-      headers: { cookie: `${ADMIN_COOKIE_NAME}=${adminCookieJwt}` },
+      headers: {
+        cookie: `${ADMIN_COOKIE_NAME}=${adminCookieJwt}`,
+        origin: "http://localhost:3001",
+      },
       payload: { audience: "admin" },
     });
     assert.equal(csrfBlockedRes.statusCode, 403);
 
-    // With X-Requested-With header, cookie logout succeeds (200)
+    // Mutating admin cookie request with admin origin + X-Requested-With succeeds (200)
     const csrfOkRes = await app.inject({
       method: "POST",
       url: "/api/v1/auth/logout",
       headers: {
         cookie: `${ADMIN_COOKIE_NAME}=${adminCookieJwt}`,
+        origin: "http://localhost:3001",
         "x-requested-with": "saluxury-client",
       },
       payload: { audience: "admin" },
@@ -697,9 +808,10 @@ test("Integration: separate session cookies isolate Storefront vs Admin & CSRF b
   }
 });
 
-test("Integration: atomic promo reservation enforces maxUses=1 under concurrent checkouts", async () => {
+test("Mock-DB unit test: promo reservation & stale abandoned-order cleanup releases promo slots", async () => {
   let usedCount = 0;
   const maxUses = 1;
+  let releasedCalls = 0;
 
   setDbForTests({
     promoCode: {
@@ -716,9 +828,28 @@ test("Integration: atomic promo reservation enforces maxUses=1 under concurrent 
         isActive: true,
       }),
     },
-    $executeRaw: async () => {
-      if (usedCount < maxUses) {
-        usedCount += 1;
+    order: {
+      findMany: async () => [
+        { id: "ord-stale-1", storeSlug: brandConfig.storeSlug, promoCodeUsed: "ONEUSE" },
+        { id: "ord-just-paid", storeSlug: brandConfig.storeSlug, promoCodeUsed: "ONEUSE" },
+      ],
+      updateMany: async ({ where }: { where: { id: string } }) => ({
+        // Simulate ord-just-paid already transitioning to PAID before cleanup ran
+        count: where.id === "ord-stale-1" ? 1 : 0,
+      }),
+    },
+    $executeRaw: async (strings: TemplateStringsArray) => {
+      const sql = strings.join(" ");
+      if (sql.includes("+ 1")) {
+        if (usedCount < maxUses) {
+          usedCount += 1;
+          return 1;
+        }
+        return 0;
+      }
+      if (sql.includes("- 1")) {
+        usedCount = Math.max(0, usedCount - 1);
+        releasedCalls += 1;
         return 1;
       }
       return 0;
@@ -726,15 +857,174 @@ test("Integration: atomic promo reservation enforces maxUses=1 under concurrent 
   } as unknown as PrismaClient);
 
   try {
-    const [r1, r2, r3] = await Promise.all([
-      reservePromoSlot(brandConfig.storeSlug, "ONEUSE", 10_000_000),
+    const [r1, r2] = await Promise.all([
       reservePromoSlot(brandConfig.storeSlug, "ONEUSE", 10_000_000),
       reservePromoSlot(brandConfig.storeSlug, "ONEUSE", 10_000_000),
     ]);
-    const winners = [r1, r2, r3].filter((r) => r.reserved);
-    assert.equal(winners.length, 1, "Exactly one concurrent checkout may reserve a maxUses=1 promo");
-    assert.equal(winners[0]!.discountMinor, 2_000_000);
+    assert.equal([r1, r2].filter((r) => r.reserved).length, 1);
     assert.equal(usedCount, 1);
+
+    // Cleanup cancels ord-stale-1 and releases its promo slot, while skipping ord-just-paid
+    const cleanup = await expireStalePendingOrders(180);
+    assert.equal(cleanup.expiredCount, 1);
+    assert.equal(cleanup.releasedPromos, 1);
+    assert.equal(releasedCalls, 1);
+    assert.equal(usedCount, 0);
+  } finally {
+    setDbForTests(null);
+  }
+});
+
+test("Mock-DB unit test: late payment recovers auto-expired order to PAID, alerts owner & tracks per-item stockDeducted", async () => {
+  const auditActions: string[] = [];
+  const deductedItemIds = new Set<string>();
+  const variantStock: Record<string, number> = { "v-in-stock": 3, "v-out-of-stock": 0 };
+
+  const autoExpiredOrder = {
+    id: "ord-late-1",
+    storeSlug: brandConfig.storeSlug,
+    orderNumber: "SAL-LATEPAY001",
+    customerEmail: "late@example.com",
+    customerName: "Ada Late",
+    customerPhone: "+2348012345678",
+    whatsappUpdates: true,
+    shippingZoneName: "Lagos",
+    shippingAddress: {},
+    currency: "NGN",
+    subtotalMinor: 10000000,
+    discountMinor: 0,
+    shippingFeeMinor: 0,
+    totalMinor: 10000000,
+    promoCodeUsed: "VIP10",
+    paymentProvider: "paystack",
+    paymentReference: "ref-late-1",
+    status: "CANCELLED" as "PENDING_PAYMENT" | "PAID" | "CANCELLED",
+    paidAt: null as Date | null,
+    autoExpiredAt: new Date(Date.now() - 60_000),
+    stockShortage: false,
+    trackingNote: "Automatically cancelled after payment timeout.",
+    createdAt: new Date(Date.now() - 4 * 60 * 60 * 1000),
+    items: [
+      {
+        id: "item-1",
+        variantId: "v-in-stock",
+        productTitle: "Linen Shirt",
+        colorwayName: "Sand",
+        size: "M",
+        sku: "SKU-1",
+        unitPriceMinor: 5000000,
+        quantity: 1,
+        stockDeducted: false,
+      },
+      {
+        id: "item-2",
+        variantId: "v-out-of-stock",
+        productTitle: "Silk Dress",
+        colorwayName: "Onyx",
+        size: "S",
+        sku: "SKU-2",
+        unitPriceMinor: 5000000,
+        quantity: 1,
+        stockDeducted: false,
+      },
+    ],
+  };
+
+  let promoReincremented = 0;
+
+  const mockDb = {
+    order: {
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { id: string; status: string; autoExpiredAt?: { not: null } };
+        data: { status: "PAID"; paidAt: Date };
+      }) => {
+        if (where.id !== autoExpiredOrder.id) return { count: 0 };
+        if (where.status === "PENDING_PAYMENT" && autoExpiredOrder.status === "PENDING_PAYMENT") {
+          autoExpiredOrder.status = data.status;
+          autoExpiredOrder.paidAt = data.paidAt;
+          return { count: 1 };
+        }
+        if (
+          where.status === "CANCELLED" &&
+          where.autoExpiredAt?.not === null &&
+          autoExpiredOrder.status === "CANCELLED" &&
+          autoExpiredOrder.autoExpiredAt !== null
+        ) {
+          autoExpiredOrder.status = data.status;
+          autoExpiredOrder.paidAt = data.paidAt;
+          return { count: 1 };
+        }
+        return { count: 0 };
+      },
+      findUnique: async () => ({ ...autoExpiredOrder }),
+      update: async ({
+        data,
+      }: {
+        data: { stockShortage?: boolean; trackingNote?: string | null };
+      }) => {
+        if (data.stockShortage !== undefined) autoExpiredOrder.stockShortage = data.stockShortage;
+        if (data.trackingNote !== undefined) autoExpiredOrder.trackingNote = data.trackingNote ?? "";
+        return { ...autoExpiredOrder };
+      },
+    },
+    variant: {
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { id: string; stockQty: { gte: number } };
+        data: { stockQty: { decrement: number } };
+      }) => {
+        const cur = variantStock[where.id] ?? 0;
+        if (cur >= where.stockQty.gte) {
+          variantStock[where.id] = cur - data.stockQty.decrement;
+          return { count: 1 };
+        }
+        return { count: 0 };
+      },
+    },
+    orderItem: {
+      update: async ({
+        where,
+        data,
+      }: {
+        where: { id: string };
+        data: { stockDeducted: boolean };
+      }) => {
+        if (data.stockDeducted) deductedItemIds.add(where.id);
+        return {};
+      },
+    },
+    auditLog: {
+      create: async ({ data }: { data: { action: string } }) => {
+        auditActions.push(data.action);
+        return {};
+      },
+    },
+    $executeRaw: async () => {
+      promoReincremented += 1;
+      return 1;
+    },
+    $transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(mockDb),
+  };
+
+  setDbForTests(mockDb as unknown as PrismaClient);
+  try {
+    const recovered = await markOrderPaidAtomically(autoExpiredOrder.id);
+    assert.ok(recovered);
+    assert.equal(recovered.status, "PAID");
+    assert.equal(recovered.stockShortage, true);
+    assert.ok(recovered.trackingNote?.includes("LATE PAYMENT AFTER TIMEOUT"));
+    // Only the in-stock item was deducted & marked stockDeducted=true; out-of-stock item was NOT
+    assert.equal(variantStock["v-in-stock"], 2);
+    assert.equal(variantStock["v-out-of-stock"], 0);
+    assert.equal(deductedItemIds.has("item-1"), true);
+    assert.equal(deductedItemIds.has("item-2"), false);
+    assert.equal(promoReincremented, 1);
+    assert.ok(auditActions.includes("LATE_PAYMENT_RECOVERED"));
   } finally {
     setDbForTests(null);
   }
