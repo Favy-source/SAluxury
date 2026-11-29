@@ -206,31 +206,44 @@ export async function sendOrderStatusEmail(params: {
 }
 
 export async function sendLatePaymentOwnerAlertEmail(params: {
+  recipients: string[];
   orderNumber: string;
   customerEmail: string;
   totalMinor: number;
   stockShortage: boolean;
+  reason: "timeout" | "manual_cancel";
 }) {
   const safeOrderNumber = escapeHtml(params.orderNumber);
   const safeCustomer = escapeHtml(params.customerEmail);
   const safeTotal = escapeHtml(formatMoney(params.totalMinor, brandConfig.commerce.defaultCurrency));
   const safeAdminUrl = escapeHtml(`${env.adminAppUrl}/orders`);
+  const reasonText =
+    params.reason === "manual_cancel"
+      ? "after it had been manually cancelled while unpaid"
+      : "after it had been auto-expired for timeout";
 
-  return sendEmail({
-    to: brandConfig.contact.email,
-    subject: `[ACTION REQUIRED] Late Payment Received · ${params.orderNumber}`,
-    html: wrapLuxuryEmail(
-      `Late Payment Alert · ${safeOrderNumber}`,
-      `
+  const uniqueRecipients = Array.from(
+    new Set(params.recipients.map((r) => r.trim().toLowerCase()).filter(Boolean))
+  );
+  const targets = uniqueRecipients.length > 0 ? uniqueRecipients : [brandConfig.contact.email];
+
+  return Promise.all(
+    targets.map((to) =>
+      sendEmail({
+        to,
+        subject: `[ACTION REQUIRED] Late Payment Received · ${params.orderNumber}`,
+        html: wrapLuxuryEmail(
+          `Late Payment Alert · ${safeOrderNumber}`,
+          `
         <p style="font-size:14px;line-height:1.6;color:#444;">
           Payment (${safeTotal}) was confirmed for order <strong>${safeOrderNumber}</strong> (${safeCustomer})
-          after it had been auto-expired for timeout. The order has been restored to <strong>PAID</strong>.
+          ${reasonText}. The order has been restored to <strong>PAID</strong>.
         </p>
         <p style="font-size:13px;background:#FEF2F2;border:1px solid #FCA5A5;padding:12px 16px;color:#7F1D1D;">
           ${
             params.stockShortage
               ? "Stock shortage detected on one or more items — please review inventory or issue a refund promptly."
-              : "Stock was deducted successfully. Please verify fulfilment in Admin Studio."
+              : "Stock was deducted successfully. Please verify fulfilment or issue a refund in Admin Studio."
           }
         </p>
         <p style="margin-top:24px;">
@@ -239,6 +252,8 @@ export async function sendLatePaymentOwnerAlertEmail(params: {
           </a>
         </p>
       `
-    ),
-  });
+        ),
+      })
+    )
+  );
 }
