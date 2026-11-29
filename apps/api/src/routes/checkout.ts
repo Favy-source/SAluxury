@@ -25,6 +25,7 @@ import {
 import {
   sendLatePaymentOwnerAlertEmail,
   sendOrderConfirmationEmail,
+  sendOrderPaymentReviewEmail,
 } from "../services/email";
 
 function serializeOrder(order: {
@@ -265,6 +266,7 @@ export async function expireStalePendingOrders(
       totalMinor: true,
       chargedAmountMinor: true,
     },
+    orderBy: { updatedAt: "asc" },
     take: 100,
   });
 
@@ -289,8 +291,12 @@ export async function expireStalePendingOrders(
           continue;
         }
       } catch (err) {
-        // Network/provider error: do NOT cancel an order whose payment status we couldn't verify
+        // Network/provider error: do NOT cancel an order whose payment status we couldn't verify,
+        // and rotate it to the back of the queue so it never starves other stale orders.
         console.warn(`[Checkout] Skipping expiry for order ${ord.id}; provider check failed:`, err);
+        await db.order
+          .updateMany({ where: { id: ord.id, status: "PENDING_PAYMENT" }, data: { updatedAt: new Date() } })
+          .catch(() => undefined);
         continue;
       }
     }
@@ -490,19 +496,29 @@ export async function markOrderPaidAtomically(orderId: string) {
       );
     }
 
-    void sendOrderConfirmationEmail({
-      email: paidOrder.customerEmail,
-      customerName: paidOrder.customerName,
-      orderNumber: paidOrder.orderNumber,
-      totalMinor: paidOrder.totalMinor,
-      shippingZoneName: paidOrder.shippingZoneName,
-      items: paidOrder.items.map((i) => ({
-        productTitle: i.productTitle,
-        colorwayName: i.colorwayName,
-        size: i.size,
-        quantity: i.quantity,
-      })),
-    });
+    if (shortageDetected || recoveredLatePayment === "manual_cancel") {
+      // Do not send a misleading "Order Confirmed" email when stock is short or the owner had cancelled
+      void sendOrderPaymentReviewEmail({
+        email: paidOrder.customerEmail,
+        customerName: paidOrder.customerName,
+        orderNumber: paidOrder.orderNumber,
+        totalMinor: paidOrder.totalMinor,
+      });
+    } else {
+      void sendOrderConfirmationEmail({
+        email: paidOrder.customerEmail,
+        customerName: paidOrder.customerName,
+        orderNumber: paidOrder.orderNumber,
+        totalMinor: paidOrder.totalMinor,
+        shippingZoneName: paidOrder.shippingZoneName,
+        items: paidOrder.items.map((i) => ({
+          productTitle: i.productTitle,
+          colorwayName: i.colorwayName,
+          size: i.size,
+          quantity: i.quantity,
+        })),
+      });
+    }
 
     return paidOrder;
   });

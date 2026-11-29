@@ -205,6 +205,40 @@ export async function sendOrderStatusEmail(params: {
   });
 }
 
+export async function sendOrderPaymentReviewEmail(params: {
+  email: string;
+  customerName: string;
+  orderNumber: string;
+  totalMinor: number;
+}) {
+  const trackingToken = signOrderTrackingToken(params.orderNumber, params.email);
+  const trackUrl = `${env.webAppUrl}/order/${encodeURIComponent(params.orderNumber)}#t=${encodeURIComponent(trackingToken)}`;
+  const safeTrackUrl = escapeHtml(trackUrl);
+  const firstName = escapeHtml(params.customerName.trim().split(/\s+/)[0] || "Client");
+  const safeOrderNumber = escapeHtml(params.orderNumber);
+  const safeTotal = escapeHtml(formatMoney(params.totalMinor, brandConfig.commerce.defaultCurrency));
+
+  return sendEmail({
+    to: params.email,
+    subject: `Payment Received · Order ${params.orderNumber} Under Review — ${brandConfig.name}`,
+    html: wrapLuxuryEmail(
+      `Payment received, ${firstName}`,
+      `
+        <p style="font-size:14px;line-height:1.6;color:#444;">
+          We have received your payment (${safeTotal}) for order <strong>${safeOrderNumber}</strong>.
+          Our concierge team is reviewing item availability and order status and will confirm dispatch
+          or arrange a prompt refund if needed.
+        </p>
+        <p style="margin-top:24px;">
+          <a href="${safeTrackUrl}" style="display:inline-block;background:#111111;color:#FFFFFF;text-decoration:none;padding:14px 26px;font-size:12px;letter-spacing:0.14em;text-transform:uppercase;">
+            View Order Status
+          </a>
+        </p>
+      `
+    ),
+  });
+}
+
 export async function sendLatePaymentOwnerAlertEmail(params: {
   recipients: string[];
   orderNumber: string;

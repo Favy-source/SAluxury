@@ -23,16 +23,34 @@ Open your local `.env` (and add the same values to **Render** & **GitHub Secrets
    PAYSTACK_SECRET_KEY="sk_test_..."
    PAYSTACK_PUBLIC_KEY="pk_test_..."
    ```
-3. Once your API is deployed (e.g. `https://saluxury-api.onrender.com`), set **Paystack Webhook URL** to:
-   `https://saluxury-api.onrender.com/api/v1/webhooks/paystack`
+3. Once your API is deployed (e.g. `https://api.yourdomain.com`), set **Paystack Webhook URL** to:
+   `https://api.yourdomain.com/api/v1/webhooks/paystack`
 
-### C. Resend (Optional Luxury Order & Invite Emails — Free 3,000/month)
+### C. Stripe (Optional International USD / GBP Cards)
+1. Go to **https://dashboard.stripe.com** → **Developers → API keys** and copy your Secret Key (`sk_live_...` or `sk_test_...`) into `STRIPE_SECRET_KEY`.
+2. Go to **Developers → Webhooks → Add endpoint**:
+   - Endpoint URL: `https://api.yourdomain.com/api/v1/webhooks/stripe`
+   - Events to listen to: **`checkout.session.completed`** and **`checkout.session.async_payment_succeeded`**
+3. Copy the endpoint **Signing secret** (`whsec_...`) into `STRIPE_WEBHOOK_SECRET` in Render / `.env`.
+
+### D. Resend (Luxury Order, Invite & Alert Emails — Free 3,000/month)
 1. Go to **https://resend.com** → **API Keys → Create API Key**.
 2. Paste into `.env`:
    ```env
    RESEND_API_KEY="re_..."
    EMAIL_FROM="SA Luxury <concierge@yourdomain.com>"
    ```
+   *(Late-payment owner alerts are automatically delivered to all active `OWNER` account emails plus the `supportEmail` configured in Admin Studio.)*
+
+---
+
+## Pre-Launch Security Checklist
+- [ ] Attach your custom domain so Web (`yourdomain.com`), Admin (`admin.yourdomain.com`), and API (`api.yourdomain.com`) share one site, then switch `COOKIE_SAME_SITE="lax"` on Render (required for iOS Safari & Firefox shoppers).
+- [ ] Set a 24+ character `SETUP_TOKEN`, create your first Owner account in Admin Studio, then **delete `SETUP_TOKEN`** from Render.
+- [ ] Register both `/api/v1/webhooks/paystack` and `/api/v1/webhooks/stripe` (`STRIPE_WEBHOOK_SECRET`).
+- [ ] If any test orders exist from before the `paidAt` migration, wipe test orders or backfill `paidAt` (`UPDATE "Order" SET "paidAt" = "createdAt" WHERE status <> 'PENDING_PAYMENT' AND "paidAt" IS NULL;`).
+- [ ] Confirm your Owner login email and Admin `supportEmail` inbox are monitored for `[ACTION REQUIRED]` late-payment alerts.
+- [ ] After your first Render deploy, inspect one log line to confirm `remoteAddress` shows your real client IP (confirming `TRUST_PROXY_HOPS="1"`).
 
 ---
 
