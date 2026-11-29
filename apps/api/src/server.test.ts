@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { PrismaClient } from "@prisma/client";
@@ -20,9 +21,13 @@ import {
   expireStalePendingOrders,
   markOrderPaidAtomically,
   reservePromoSlot,
+  resolveOwnerAlertRecipients,
   resolveSafeCallbackUrl,
 } from "./routes/checkout";
-import { verifyPaystackWebhookSignature } from "./services/payments";
+import {
+  verifyPaystackWebhookSignature,
+  verifyStripeWebhookSignature,
+} from "./services/payments";
 import { ADMIN_COOKIE_NAME, CUSTOMER_COOKIE_NAME } from "./plugins/auth";
 
 test("GET / returns API service index with security and rate-limit headers", async () => {
@@ -59,6 +64,7 @@ test("GET /docs/json exposes complete OpenAPI spec with core commerce routes", a
       "/api/v1/catalog/products",
       "/api/v1/checkout/initialize",
       "/api/v1/webhooks/paystack",
+      "/api/v1/webhooks/stripe",
       "/api/v1/admin/overview",
       "/api/v1/admin/products",
       "/api/v1/admin/orders/expire-stale",
@@ -250,12 +256,35 @@ test("Security: reset-password, 24-char SETUP_TOKEN, phone validation, cart cap 
   }
 });
 
-test("Security: Paystack webhook rejects short/malformed signature with 401 instead of 500", async () => {
+test("Security: Paystack & Stripe webhooks reject invalid/expired signatures with 401 instead of 500", async () => {
   assert.equal(verifyPaystackWebhookSignature('{"event":"charge.success"}', "short"), false);
+
+  const stripeSecret = "whsec_test_secret_for_signature_verification";
+  const rawPayload = '{"type":"checkout.session.completed","data":{"object":{"id":"cs_123"}}}';
+  const now = 1_750_000_000;
+  const validSig = crypto
+    .createHmac("sha256", stripeSecret)
+    .update(`${now}.${rawPayload}`, "utf8")
+    .digest("hex");
+  assert.equal(
+    verifyStripeWebhookSignature(rawPayload, `t=${now},v1=${validSig}`, stripeSecret, now),
+    true
+  );
+  // Tampered payload rejected
+  assert.equal(
+    verifyStripeWebhookSignature(`${rawPayload} `, `t=${now},v1=${validSig}`, stripeSecret, now),
+    false
+  );
+  // Replay timestamp > 5 min old rejected
+  assert.equal(
+    verifyStripeWebhookSignature(rawPayload, `t=${now},v1=${validSig}`, stripeSecret, now + 400),
+    false
+  );
+  assert.equal(verifyStripeWebhookSignature(rawPayload, "malformed", stripeSecret, now), false);
 
   const app = await buildServer();
   try {
-    const res = await app.inject({
+    const paystackRes = await app.inject({
       method: "POST",
       url: "/api/v1/webhooks/paystack",
       headers: {
@@ -264,7 +293,18 @@ test("Security: Paystack webhook rejects short/malformed signature with 401 inst
       },
       payload: JSON.stringify({ event: "charge.success", data: { reference: "fake" } }),
     });
-    assert.equal(res.statusCode, 401);
+    assert.equal(paystackRes.statusCode, 401);
+
+    const stripeRes = await app.inject({
+      method: "POST",
+      url: "/api/v1/webhooks/stripe",
+      headers: {
+        "content-type": "application/json",
+        "stripe-signature": "t=123,v1=bad",
+      },
+      payload: rawPayload,
+    });
+    assert.equal(stripeRes.statusCode, 401);
   } finally {
     await app.close();
   }
@@ -938,7 +978,7 @@ test("Mock-DB unit test: late payment recovers auto-expired order to PAID, alert
         where,
         data,
       }: {
-        where: { id: string; status: string; autoExpiredAt?: { not: null } };
+        where: { id: string; status: string; paidAt?: null };
         data: { status: "PAID"; paidAt: Date };
       }) => {
         if (where.id !== autoExpiredOrder.id) return { count: 0 };
@@ -949,9 +989,9 @@ test("Mock-DB unit test: late payment recovers auto-expired order to PAID, alert
         }
         if (
           where.status === "CANCELLED" &&
-          where.autoExpiredAt?.not === null &&
+          where.paidAt === null &&
           autoExpiredOrder.status === "CANCELLED" &&
-          autoExpiredOrder.autoExpiredAt !== null
+          autoExpiredOrder.paidAt === null
         ) {
           autoExpiredOrder.status = data.status;
           autoExpiredOrder.paidAt = data.paidAt;
@@ -1025,6 +1065,142 @@ test("Mock-DB unit test: late payment recovers auto-expired order to PAID, alert
     assert.equal(deductedItemIds.has("item-2"), false);
     assert.equal(promoReincremented, 1);
     assert.ok(auditActions.includes("LATE_PAYMENT_RECOVERED"));
+  } finally {
+    setDbForTests(null);
+  }
+});
+
+test("Mock-DB unit test: pre-cancel reconciliation rescues paid Stripe orders, recovers manual-cancel unpaid orders & resolves live owner alert recipients", async () => {
+  const paidStripeOrder = {
+    id: "ord-stripe-closed-tab",
+    storeSlug: brandConfig.storeSlug,
+    orderNumber: "SAL-STRIPE9999",
+    customerEmail: "abroad@example.com",
+    customerName: "Chidi Abroad",
+    customerPhone: "+447700900123",
+    whatsappUpdates: false,
+    shippingZoneName: "International DHL",
+    shippingAddress: {},
+    currency: "GBP",
+    subtotalMinor: 10000000,
+    discountMinor: 0,
+    shippingFeeMinor: 0,
+    totalMinor: 10000000,
+    chargedAmountMinor: 5000,
+    promoCodeUsed: null,
+    paymentProvider: "stripe",
+    paymentReference: "cs_live_paid_tab_closed",
+    status: "PENDING_PAYMENT" as "PENDING_PAYMENT" | "PAID" | "CANCELLED",
+    paidAt: null as Date | null,
+    autoExpiredAt: null as Date | null,
+    stockShortage: false,
+    trackingNote: null as string | null,
+    createdAt: new Date(Date.now() - 4 * 60 * 60 * 1000),
+    items: [],
+  };
+
+  const manualCancelledUnpaid = {
+    ...paidStripeOrder,
+    id: "ord-manual-cancel-unpaid",
+    orderNumber: "SAL-MANCAN0001",
+    paymentProvider: "paystack",
+    paymentReference: "ref-manual-cancel",
+    status: "CANCELLED" as "PENDING_PAYMENT" | "PAID" | "CANCELLED",
+    paidAt: null as Date | null,
+    autoExpiredAt: null as Date | null,
+  };
+
+  const paidThenCancelled = {
+    ...paidStripeOrder,
+    id: "ord-paid-then-cancelled",
+    orderNumber: "SAL-PAIDCAN001",
+    status: "CANCELLED" as "PENDING_PAYMENT" | "PAID" | "CANCELLED",
+    paidAt: new Date(Date.now() - 60_000) as Date | null,
+    autoExpiredAt: null as Date | null,
+  };
+
+  const ordersById: Record<string, typeof paidStripeOrder> = {
+    [paidStripeOrder.id]: paidStripeOrder,
+    [manualCancelledUnpaid.id]: manualCancelledUnpaid,
+    [paidThenCancelled.id]: paidThenCancelled,
+  };
+
+  const mockDb = {
+    user: {
+      findMany: async () => [{ email: "founder@saluxury.com" }],
+    },
+    storeConfig: {
+      findUnique: async () => ({ supportEmail: "ops@saluxury.com" }),
+    },
+    order: {
+      findMany: async () => [paidStripeOrder],
+      findUnique: async ({ where }: { where: { id: string } }) =>
+        ordersById[where.id] ? { ...ordersById[where.id]! } : null,
+      updateMany: async ({
+        where,
+        data,
+      }: {
+        where: { id: string; status: string; paidAt?: null };
+        data: { status: "PAID" | "CANCELLED"; paidAt?: Date };
+      }) => {
+        const target = ordersById[where.id];
+        if (!target) return { count: 0 };
+        if (where.status === "PENDING_PAYMENT" && target.status === "PENDING_PAYMENT") {
+          target.status = data.status;
+          if (data.paidAt) target.paidAt = data.paidAt;
+          return { count: 1 };
+        }
+        if (
+          where.status === "CANCELLED" &&
+          where.paidAt === null &&
+          target.status === "CANCELLED" &&
+          target.paidAt === null
+        ) {
+          target.status = data.status;
+          if (data.paidAt) target.paidAt = data.paidAt;
+          return { count: 1 };
+        }
+        return { count: 0 };
+      },
+      update: async ({
+        where,
+        data,
+      }: {
+        where: { id: string };
+        data: { stockShortage?: boolean; trackingNote?: string | null };
+      }) => {
+        const target = ordersById[where.id]!;
+        if (data.stockShortage !== undefined) target.stockShortage = data.stockShortage;
+        if (data.trackingNote !== undefined) target.trackingNote = data.trackingNote;
+        return { ...target };
+      },
+    },
+    auditLog: { create: async () => ({}) },
+    $transaction: async <T>(fn: (tx: unknown) => Promise<T>) => fn(mockDb),
+  };
+
+  setDbForTests(mockDb as unknown as PrismaClient);
+  try {
+    // 1. Live owner alert recipients resolve OWNER login emails + Admin supportEmail
+    const recipients = await resolveOwnerAlertRecipients(brandConfig.storeSlug);
+    assert.deepEqual(recipients.sort(), ["founder@saluxury.com", "ops@saluxury.com"]);
+
+    // 2. Cleanup job queries provider first: Stripe order paid before customer closed tab is rescued to PAID
+    const res = await expireStalePendingOrders(180, async () => true);
+    assert.equal(res.reconciledPaidCount, 1);
+    assert.equal(res.expiredCount, 0);
+    assert.equal(paidStripeOrder.status, "PAID");
+
+    // 3. Manually cancelled unpaid order paid afterward IS recovered to PAID with manual-cancel note
+    const recoveredManual = await markOrderPaidAtomically(manualCancelledUnpaid.id);
+    assert.ok(recoveredManual);
+    assert.equal(recoveredManual.status, "PAID");
+    assert.ok(recoveredManual.trackingNote?.includes("LATE PAYMENT AFTER MANUAL CANCEL"));
+
+    // 4. Previously paid-then-cancelled order (`paidAt !== null`) is NEVER wrongly resurrected
+    const stayCancelled = await markOrderPaidAtomically(paidThenCancelled.id);
+    assert.ok(stayCancelled);
+    assert.equal(stayCancelled.status, "CANCELLED");
   } finally {
     setDbForTests(null);
   }

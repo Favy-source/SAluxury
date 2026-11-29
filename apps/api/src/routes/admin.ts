@@ -1437,7 +1437,11 @@ export async function registerAdminRoutes(app: FastifyInstance) {
       schema: {
         tags: ["Admin Orders"],
         response: {
-          200: z.object({ expiredCount: z.number().int(), releasedPromos: z.number().int() }),
+          200: z.object({
+            expiredCount: z.number().int(),
+            releasedPromos: z.number().int(),
+            reconciledPaidCount: z.number().int(),
+          }),
           ...errorResponses,
         },
       },

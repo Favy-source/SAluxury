@@ -34,21 +34,40 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Sync Prisma schema to Supabase PostgreSQL
-        if: ${{ secrets.DATABASE_URL != '' && secrets.DIRECT_URL != '' }}
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           DIRECT_URL: ${{ secrets.DIRECT_URL }}
-        run: pnpm --filter @saluxury/api exec prisma db push --skip-generate
+        run: |
+          if [ -n "$DATABASE_URL" ] && [ -n "$DIRECT_URL" ]; then
+            pnpm --filter @saluxury/api exec prisma db push --skip-generate
+          else
+            echo "Skipping Prisma db push (DATABASE_URL / DIRECT_URL secrets not configured yet)."
+          fi
 
       - name: Trigger Render API Deploy Hook
-        if: ${{ secrets.RENDER_DEPLOY_HOOK_URL != '' }}
-        run: curl -fsSL -X POST "${{ secrets.RENDER_DEPLOY_HOOK_URL }}"
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -n "$RENDER_DEPLOY_HOOK_URL" ]; then
+            curl -fsSL -X POST "$RENDER_DEPLOY_HOOK_URL"
+          else
+            echo "Skipping Render deploy hook (RENDER_DEPLOY_HOOK_URL secret not configured yet)."
+          fi
 
   deploy-mobile-eas:
     name: Expo EAS Mobile Build (Manual / Release Tag)
     runs-on: ubuntu-latest
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_mobile == true && secrets.EXPO_TOKEN != '' }}
+    if: github.event_name == 'workflow_dispatch' && inputs.build_mobile == true
     steps:
+      - name: Verify EXPO_TOKEN secret is configured
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "EXPO_TOKEN secret is required for EAS builds."
+            exit 1
+          fi
+
       - name: Checkout repository
         uses: actions/checkout@v4
 

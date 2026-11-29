@@ -161,19 +161,92 @@ export async function releasePromoSlot(storeSlug: string, code: string) {
   }
 }
 
+export async function resolveOwnerAlertRecipients(storeSlug: string): Promise<string[]> {
+  const db = getDb();
+  if (!db) return [brandConfig.contact.email];
+  try {
+    const [owners, config] = await Promise.all([
+      db.user?.findMany
+        ? db.user.findMany({
+            where: { storeSlug, role: "OWNER", isActive: true },
+            select: { email: true },
+          })
+        : Promise.resolve([]),
+      db.storeConfig?.findUnique
+        ? db.storeConfig.findUnique({
+            where: { storeSlug },
+            select: { supportEmail: true },
+          })
+        : Promise.resolve(null),
+    ]);
+    const recipients = new Set<string>();
+    for (const o of owners) {
+      if (o.email) recipients.add(o.email.trim().toLowerCase());
+    }
+    if (config?.supportEmail) {
+      recipients.add(config.supportEmail.trim().toLowerCase());
+    }
+    if (recipients.size === 0) {
+      recipients.add(brandConfig.contact.email);
+    }
+    return Array.from(recipients);
+  } catch {
+    return [brandConfig.contact.email];
+  }
+}
+
+export type ProviderPaymentVerifier = (order: {
+  paymentProvider: string;
+  paymentReference: string;
+  currency: string;
+  totalMinor: number;
+  chargedAmountMinor: number | null;
+}) => Promise<boolean | null>;
+
+async function defaultVerifyOrderAtProvider(order: {
+  paymentProvider: string;
+  paymentReference: string;
+  currency: string;
+  totalMinor: number;
+  chargedAmountMinor: number | null;
+}): Promise<boolean | null> {
+  if (order.paymentProvider === "stripe") {
+    if (!env.stripeSecretKey) return null;
+    const expected = order.chargedAmountMinor;
+    if (expected === null || expected < 50) return false;
+    const check = await verifyStripeSession(order.paymentReference);
+    return Boolean(
+      check.paid &&
+        check.currency === order.currency.toUpperCase() &&
+        check.amountMinor >= expected
+    );
+  }
+  if (order.paymentProvider === "paystack") {
+    if (!env.paystackSecretKey) return null;
+    const expected = order.chargedAmountMinor ?? order.totalMinor;
+    const check = await verifyPaystackTransaction(order.paymentReference);
+    return Boolean(check.paid && check.currency === "NGN" && check.amountMinor >= expected);
+  }
+  return null;
+}
+
 /**
- * Cancels abandoned `PENDING_PAYMENT` orders older than `staleMinutes` (default 180 min = 3 hrs,
- * strictly longer than Stripe's 2-hour session expiry) and releases their reserved promo slots.
- * The atomic status check prevents clashing with an in-flight payment confirmation, and
- * `autoExpiredAt` marks the order so any late payment arriving afterward (e.g. slow Paystack
- * bank transfer/USSD) is still recovered to PAID and alerts the owner in `markOrderPaidAtomically`.
+ * Reconciles and expires abandoned `PENDING_PAYMENT` orders older than `staleMinutes`
+ * (default 180 min = 3 hrs, longer than Stripe's 2-hour session expiry).
+ * Before cancelling any stale order, it queries Paystack/Stripe to confirm the order was not
+ * paid (protecting customers who closed their browser tab or if a webhook was misconfigured).
+ * If the provider confirms payment, the order is promoted to PAID instead of cancelled.
  */
-export async function expireStalePendingOrders(staleMinutes = 180): Promise<{
+export async function expireStalePendingOrders(
+  staleMinutes = 180,
+  verifyAtProvider: ProviderPaymentVerifier = defaultVerifyOrderAtProvider
+): Promise<{
   expiredCount: number;
   releasedPromos: number;
+  reconciledPaidCount: number;
 }> {
   const db = getDb();
-  if (!db) return { expiredCount: 0, releasedPromos: 0 };
+  if (!db) return { expiredCount: 0, releasedPromos: 0, reconciledPaidCount: 0 };
 
   const cutoff = new Date(Date.now() - staleMinutes * 60 * 1000);
   const staleOrders = await db.order.findMany({
@@ -182,15 +255,46 @@ export async function expireStalePendingOrders(staleMinutes = 180): Promise<{
       status: "PENDING_PAYMENT",
       createdAt: { lt: cutoff },
     },
-    select: { id: true, storeSlug: true, promoCodeUsed: true },
+    select: {
+      id: true,
+      storeSlug: true,
+      promoCodeUsed: true,
+      paymentProvider: true,
+      paymentReference: true,
+      currency: true,
+      totalMinor: true,
+      chargedAmountMinor: true,
+    },
     take: 100,
   });
 
   let expiredCount = 0;
   let releasedPromos = 0;
+  let reconciledPaidCount = 0;
   const now = new Date();
 
   for (const ord of staleOrders) {
+    if (ord.paymentReference) {
+      try {
+        const providerPaid = await verifyAtProvider({
+          paymentProvider: ord.paymentProvider,
+          paymentReference: ord.paymentReference,
+          currency: ord.currency,
+          totalMinor: ord.totalMinor,
+          chargedAmountMinor: ord.chargedAmountMinor,
+        });
+        if (providerPaid === true) {
+          await markOrderPaidAtomically(ord.id);
+          reconciledPaidCount += 1;
+          continue;
+        }
+      } catch (err) {
+        // Network/provider error: do NOT cancel an order whose payment status we couldn't verify
+        console.warn(`[Checkout] Skipping expiry for order ${ord.id}; provider check failed:`, err);
+        continue;
+      }
+    }
+
     const res = await db.order.updateMany({
       where: { id: ord.id, status: "PENDING_PAYMENT" },
       data: {
@@ -208,7 +312,7 @@ export async function expireStalePendingOrders(staleMinutes = 180): Promise<{
     }
   }
 
-  return { expiredCount, releasedPromos };
+  return { expiredCount, releasedPromos, reconciledPaidCount };
 }
 
 /**
@@ -268,17 +372,24 @@ export async function markOrderPaidAtomically(orderId: string) {
       data: { status: "PAID", paidAt },
     });
 
-    // If not pending, check whether this order was auto-expired by timeout and paid late
-    // (e.g. delayed Paystack bank transfer / USSD): recover it to PAID so a charged customer
-    // is never silently lost!
-    let recoveredLatePayment = false;
+    // If not pending, recover ANY cancelled order that was never paid (`paidAt: null`) —
+    // covering BOTH timeout-expired orders AND manually cancelled unpaid orders whose
+    // open Paystack/Stripe payment link was completed afterward.
+    // Previously paid-then-cancelled orders have `paidAt !== null` and are never resurrected.
+    let recoveredLatePayment: "timeout" | "manual_cancel" | null = null;
     if (claimedPending.count !== 1) {
-      const claimedAutoExpired = await tx.order.updateMany({
-        where: { id: orderId, status: "CANCELLED", autoExpiredAt: { not: null } },
-        data: { status: "PAID", paidAt },
+      const preCheck = await tx.order.findUnique({
+        where: { id: orderId },
+        select: { status: true, paidAt: true, autoExpiredAt: true },
       });
-      if (claimedAutoExpired.count === 1) {
-        recoveredLatePayment = true;
+      if (preCheck && preCheck.status === "CANCELLED" && preCheck.paidAt === null) {
+        const claimedCancelledUnpaid = await tx.order.updateMany({
+          where: { id: orderId, status: "CANCELLED", paidAt: null },
+          data: { status: "PAID", paidAt },
+        });
+        if (claimedCancelledUnpaid.count === 1) {
+          recoveredLatePayment = preCheck.autoExpiredAt ? "timeout" : "manual_cancel";
+        }
       }
     }
 
@@ -313,7 +424,7 @@ export async function markOrderPaidAtomically(orderId: string) {
       }
     }
 
-    // If the order had been auto-expired, its promo slot was released; re-record usage cleanly
+    // Both timeout-expired and manually-cancelled unpaid orders released their promo slot; re-record usage
     if (recoveredLatePayment && existing.promoCodeUsed) {
       await tx.$executeRaw`
         UPDATE "PromoCode"
@@ -324,7 +435,11 @@ export async function markOrderPaidAtomically(orderId: string) {
     }
 
     let finalNote = existing.trackingNote;
-    if (recoveredLatePayment) {
+    if (recoveredLatePayment === "manual_cancel") {
+      finalNote = shortageDetected
+        ? "[LATE PAYMENT AFTER MANUAL CANCEL + STOCK SHORTAGE — OWNER REVIEW/REFUND REQUIRED]"
+        : "[LATE PAYMENT AFTER MANUAL CANCEL — OWNER REVIEW/REFUND REQUIRED]";
+    } else if (recoveredLatePayment === "timeout") {
       finalNote = shortageDetected
         ? "[LATE PAYMENT AFTER TIMEOUT + STOCK SHORTAGE — OWNER REVIEW/REFUND REQUIRED]"
         : "[LATE PAYMENT AFTER TIMEOUT — RECOVERED TO PAID]";
@@ -358,15 +473,21 @@ export async function markOrderPaidAtomically(orderId: string) {
           orderNumber: paidOrder.orderNumber,
           customerEmail: paidOrder.customerEmail,
           totalMinor: paidOrder.totalMinor,
+          reason: recoveredLatePayment,
           stockShortage: shortageDetected,
         },
       });
-      void sendLatePaymentOwnerAlertEmail({
-        orderNumber: paidOrder.orderNumber,
-        customerEmail: paidOrder.customerEmail,
-        totalMinor: paidOrder.totalMinor,
-        stockShortage: shortageDetected,
-      });
+      const lateReason = recoveredLatePayment;
+      void resolveOwnerAlertRecipients(paidOrder.storeSlug).then((recipients) =>
+        sendLatePaymentOwnerAlertEmail({
+          recipients,
+          orderNumber: paidOrder.orderNumber,
+          customerEmail: paidOrder.customerEmail,
+          totalMinor: paidOrder.totalMinor,
+          stockShortage: shortageDetected,
+          reason: lateReason,
+        })
+      );
     }
 
     void sendOrderConfirmationEmail({
@@ -708,8 +829,8 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
         return reply.status(400).send({ message: "Payment provider mismatch for this order." });
       }
 
-      const isAutoExpired = order.status === "CANCELLED" && order.autoExpiredAt !== null;
-      if (order.status !== "PENDING_PAYMENT" && !isAutoExpired) {
+      const isCancelledWhileUnpaid = order.status === "CANCELLED" && order.paidAt === null;
+      if (order.status !== "PENDING_PAYMENT" && !isCancelledWhileUnpaid) {
         // Limit replay of old payment redirect URLs from browser history:
         // once already verified, only return full PII within 10 minutes of immutable `paidAt`
         // (never `updatedAt`, so admin edits cannot reopen the window) or to the authenticated owner/staff.
@@ -788,6 +909,62 @@ export async function registerCheckoutRoutes(app: FastifyInstance) {
             order.paymentProvider === "paystack" &&
             (payload.data.currency ?? "NGN").toUpperCase() === "NGN" &&
             (payload.data.amount ?? 0) >= expectedAmount
+          ) {
+            await markOrderPaidAtomically(order.id);
+          }
+        }
+      }
+
+      return { received: true };
+    }
+  );
+
+  // 4b. Stripe Webhook (Server-to-server guaranteed confirmation for USD/GBP checkout sessions)
+  app.post(
+    "/api/v1/webhooks/stripe",
+    {
+      schema: { tags: ["Webhooks"] },
+    },
+    async (request, reply) => {
+      const signature = String(request.headers["stripe-signature"] ?? "");
+      const rawBody = request.rawBody ?? "";
+      if (!verifyStripeWebhookSignature(rawBody, signature)) {
+        return reply.status(401).send({ message: "Invalid webhook signature." });
+      }
+
+      const payload = request.body as {
+        type?: string;
+        data?: {
+          object?: {
+            id?: string;
+            payment_status?: string;
+            amount_total?: number;
+            currency?: string;
+          };
+        };
+      };
+
+      const sessionObj = payload.data?.object;
+      if (
+        (payload.type === "checkout.session.completed" ||
+          payload.type === "checkout.session.async_payment_succeeded") &&
+        sessionObj?.id &&
+        sessionObj.payment_status === "paid"
+      ) {
+        const db = getDb();
+        if (db) {
+          const order = await db.order.findUnique({
+            where: { paymentReference: sessionObj.id },
+          });
+          const expectedAmount = order?.chargedAmountMinor ?? null;
+          if (
+            order &&
+            order.storeSlug === brandConfig.storeSlug &&
+            order.paymentProvider === "stripe" &&
+            expectedAmount !== null &&
+            expectedAmount >= 50 &&
+            (sessionObj.currency ?? "").toUpperCase() === order.currency.toUpperCase() &&
+            (sessionObj.amount_total ?? 0) >= expectedAmount
           ) {
             await markOrderPaidAtomically(order.id);
           }

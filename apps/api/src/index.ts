@@ -24,9 +24,9 @@ async function start() {
   const cleanupTimer = setInterval(() => {
     void expireStalePendingOrders(180)
       .then((res) => {
-        if (res.expiredCount > 0) {
+        if (res.expiredCount > 0 || res.reconciledPaidCount > 0) {
           app.log.info(
-            `Expired ${res.expiredCount} stale unpaid order(s) and released ${res.releasedPromos} promo slot(s).`
+            `Reconciled ${res.reconciledPaidCount} paid order(s), expired ${res.expiredCount} stale unpaid order(s), and released ${res.releasedPromos} promo slot(s).`
           );
         }
       })
