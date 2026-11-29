@@ -10,6 +10,10 @@ on:
     branches: [main]
   workflow_dispatch:
     inputs:
+      deploy_backend:
+        description: "Sync Supabase schema & trigger Render API deploy (main branch only)"
+        type: boolean
+        default: false
       build_mobile:
         description: "Trigger Expo EAS Android preview build"
         type: boolean
@@ -28,28 +32,49 @@ jobs:
        github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main') ||
-      github.event_name == 'workflow_dispatch'
+      (github.event_name == 'workflow_dispatch' &&
+       github.ref == 'refs/heads/main' &&
+       inputs.deploy_backend == true)
     steps:
       - name: Checkout CI-verified commit
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
+      - name: Abort if main has moved past the CI-tested commit
+        id: check_head
+        if: github.event_name == 'workflow_run'
+        env:
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          git fetch --no-tags --depth=1 origin main
+          LATEST_MAIN="$(git rev-parse FETCH_HEAD)"
+          if [ "$LATEST_MAIN" != "$TESTED_SHA" ]; then
+            echo "origin/main ($LATEST_MAIN) has moved past CI-tested commit ($TESTED_SHA). Skipping superseded deploy."
+            echo "superseded=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "superseded=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Setup pnpm
+        if: steps.check_head.outputs.superseded != 'true'
         uses: pnpm/action-setup@v4
         with:
           version: 10.13.1
 
       - name: Setup Node.js 22
+        if: steps.check_head.outputs.superseded != 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
 
       - name: Install dependencies
+        if: steps.check_head.outputs.superseded != 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Apply Prisma schema updates to Supabase PostgreSQL
+        if: steps.check_head.outputs.superseded != 'true'
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           DIRECT_URL: ${{ secrets.DIRECT_URL }}
@@ -63,11 +88,12 @@ jobs:
             pnpm --filter @saluxury/api exec prisma migrate deploy
           else
             echo "No prisma/migrations directory yet; running prisma db push --skip-generate."
-            echo "Tip: baseline versioned migrations with 'prisma migrate dev --name init' before production data."
+            echo "See docs/DEPLOYMENT_AND_CICD.md for zero-downtime Prisma migration baselining."
             pnpm --filter @saluxury/api exec prisma db push --skip-generate
           fi
 
       - name: Trigger Render API Deploy Hook
+        if: steps.check_head.outputs.superseded != 'true'
         env:
           RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
         run: |

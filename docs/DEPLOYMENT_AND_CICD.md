@@ -62,12 +62,23 @@ Open your local `.env` (and add the same values to **Render** & **GitHub Secrets
   - `turbo run typecheck` across all 8 workspace packages
   - `pnpm test` (Fastify API + OpenAPI + RBAC integration tests)
   - Full production builds for `apps/api`, `apps/web`, and `apps/admin`
-- **`deploy.yml`** runs **only after `ci.yml` passes** on `main` (via `workflow_run` with `conclusion == 'success'`, deploying the exact tested SHA, with `autoDeploy: false` in `render.yaml` so untested commits never ship and Render never double-deploys):
+- **`deploy.yml`** runs **only after `ci.yml` passes** on `main` (via `workflow_run` with `conclusion == 'success'`, with `autoDeploy: false` in `render.yaml` so untested commits never ship and Render never double-deploys):
+  - Verifies `origin/main` has not moved past the CI-tested `head_sha` before syncing DB or firing the Render deploy hook (preventing a superseded CI run from deploying a newer untested commit)
+  - Manual `workflow_dispatch` backend deploys require `main` branch + explicit `deploy_backend: true` (so manual mobile EAS builds never redeploy the API)
   - Runs `prisma migrate deploy` once `apps/api/prisma/migrations` is baselined (falls back to `prisma db push --skip-generate` during initial pre-launch setup)
   - Triggers your Render API redeploy via `RENDER_DEPLOY_HOOK_URL`
-  - Supports one-click **Expo EAS Mobile builds** from GitHub Actions → **Run workflow → `build_mobile: true`** (requires `EXPO_TOKEN` secret)
+  - Supports one-click **Expo EAS Mobile builds** from GitHub Actions → **Run workflow → `build_mobile: true`** (requires `EXPO_TOKEN` secret, pinned to `eas-cli@27.11.0`)
 
-> **Before real customer data arrives:** Switch from `db push` to versioned SQL migrations by running `pnpm --filter @saluxury/api exec prisma migrate dev --name init` locally and committing `apps/api/prisma/migrations/`. Once committed, `deploy.yml` automatically switches to `prisma migrate deploy`.
+> **Before real customer data arrives (Baselining Prisma Migrations without P3005 errors):**
+> Because Supabase was initialized via `db push`, do **not** run `prisma migrate dev --name init` against the live DB (it will attempt a reset or fail with `P3005`). Instead, baseline cleanly in 3 steps:
+> ```bash
+> mkdir -p apps/api/prisma/migrations/00000000000000_init
+> pnpm --filter @saluxury/api exec prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.prisma --script > apps/api/prisma/migrations/00000000000000_init/migration.sql
+> pnpm --filter @saluxury/api exec prisma migrate resolve --applied 00000000000000_init
+> ```
+> Commit `apps/api/prisma/migrations/`. From then on, create future schema changes with `prisma migrate dev` against a dev database, and `deploy.yml` will automatically run `prisma migrate deploy` in production.
+>
+> *(Note: Vercel builds Web and Admin automatically on pushes to `main` independently of GitHub Actions CI. If you want Vercel deploys gated behind CI as well, disable Git auto-deploys in Vercel Project Settings or configure a Vercel Ignored Build Step.)*
 
 ### GitHub Repository Secrets to Add (`Settings → Secrets and variables → Actions`)
 | Secret | Required For |
